@@ -1,0 +1,810 @@
+[
+  {
+    "name": "FM - 1000 mL",
+    "starting": 6400,
+    "deducted": 590,
+    "current": 5810,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "FM - 500 mL",
+    "starting": 6500,
+    "deducted": 225,
+    "current": 6275,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "FM - 250 mL",
+    "starting": 8700,
+    "deducted": 500,
+    "current": 8200,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "FM - 100 mL",
+    "starting": 5000,
+    "deducted": 350,
+    "current": 4650,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "FM - pictures",
+    "starting": 7400,
+    "deducted": 470,
+    "current": 6930,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "Rx - 1000mL",
+    "starting": 2000,
+    "deducted": 0,
+    "current": 2000,
+    "status": "Monitor Stock",
+    "alert": "Prepare Order"
+  },
+  {
+    "name": "Rx - 500mL",
+    "starting": 450,
+    "deducted": 0,
+    "current": 450,
+    "status": "Critical Shortage",
+    "alert": "Action: Urgent Reorder"
+  },
+  {
+    "name": "Rx - pictures",
+    "starting": 2300,
+    "deducted": 0,
+    "current": 2300,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "BS - 1000 mL",
+    "starting": 2000,
+    "deducted": 0,
+    "current": 2000,
+    "status": "Monitor Stock",
+    "alert": "Prepare Order"
+  },
+  {
+    "name": "BS - 500 mL",
+    "starting": 3700,
+    "deducted": 0,
+    "current": 3700,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "BS - 250 mL",
+    "starting": 2400,
+    "deducted": 0,
+    "current": 2400,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "BS - 90 mL",
+    "starting": 5000,
+    "deducted": 0,
+    "current": 5000,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "BS - pictures",
+    "starting": 6000,
+    "deducted": 0,
+    "current": 6000,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LD - 1000 mL",
+    "starting": 3900,
+    "deducted": 175,
+    "current": 3725,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LD - 500 mL",
+    "starting": 3300,
+    "deducted": 190,
+    "current": 3110,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LD - 250 mL",
+    "starting": 3300,
+    "deducted": 0,
+    "current": 3300,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LD - 100 mL",
+    "starting": 5800,
+    "deducted": 170,
+    "current": 5630,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "NB - 1000 mL",
+    "starting": 3900,
+    "deducted": 0,
+    "current": 3900,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "NB - 500 mL",
+    "starting": 7600,
+    "deducted": 0,
+    "current": 7600,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "NB - 250 mL",
+    "starting": 4100,
+    "deducted": 0,
+    "current": 4100,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "NB - 100 mL",
+    "starting": 6000,
+    "deducted": 0,
+    "current": 6000,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LV - 1000 mL",
+    "starting": 6000,
+    "deducted": 0,
+    "current": 6000,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LV - 500 mL",
+    "starting": 4300,
+    "deducted": 0,
+    "current": 4300,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LV - 250 mL",
+    "starting": 3600,
+    "deducted": 0,
+    "current": 3600,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LV - 100 mL",
+    "starting": 6600,
+    "deducted": 0,
+    "current": 6600,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "TM - 1000 mL",
+    "starting": 2900,
+    "deducted": 0,
+    "current": 2900,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "TM - 500 mL",
+    "starting": 6000,
+    "deducted": 0,
+    "current": 6000,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "TM - 250 mL",
+    "starting": 8300,
+    "deducted": 0,
+    "current": 8300,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "TM - 100 mL",
+    "starting": 6300,
+    "deducted": 0,
+    "current": 6300,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "VS - 1000 mL",
+    "starting": 5500,
+    "deducted": 0,
+    "current": 5500,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "VS - 500 mL",
+    "starting": 4000,
+    "deducted": 20,
+    "current": 3980,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "VS - 250 mL",
+    "starting": 1600,
+    "deducted": 0,
+    "current": 1600,
+    "status": "Monitor Stock",
+    "alert": "Prepare Order"
+  },
+  {
+    "name": "VS - 100 mL",
+    "starting": 4500,
+    "deducted": 0,
+    "current": 4500,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "VS - pictures",
+    "starting": 5400,
+    "deducted": 0,
+    "current": 5400,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "ZD - 1000 mL",
+    "starting": 4800,
+    "deducted": 0,
+    "current": 4800,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "ZD - 500 mL",
+    "starting": 5100,
+    "deducted": 0,
+    "current": 5100,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "ZD - 250 mL",
+    "starting": 5300,
+    "deducted": 0,
+    "current": 5300,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "ZD - 100 mL",
+    "starting": 4500,
+    "deducted": 0,
+    "current": 4500,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "ZD - pictures",
+    "starting": 5500,
+    "deducted": 0,
+    "current": 5500,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "ND - 1000mL",
+    "starting": 5500,
+    "deducted": 0,
+    "current": 5500,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "ND - 500mL",
+    "starting": 5800,
+    "deducted": 0,
+    "current": 5800,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "ND - 250mL",
+    "starting": 6000,
+    "deducted": 0,
+    "current": 6000,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "ND - pictures",
+    "starting": 5500,
+    "deducted": 0,
+    "current": 5500,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "AZ - 500 mL",
+    "starting": 10600,
+    "deducted": 0,
+    "current": 10600,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "AZ - 250 mL",
+    "starting": 4400,
+    "deducted": 0,
+    "current": 4400,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "AZ - 100 mL",
+    "starting": 6300,
+    "deducted": 130,
+    "current": 6170,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "AZ - Boxes",
+    "starting": 4500,
+    "deducted": 0,
+    "current": 4500,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "BH - 1000 mL",
+    "starting": 5600,
+    "deducted": 0,
+    "current": 5600,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "BH - 500 mL",
+    "starting": 2700,
+    "deducted": 0,
+    "current": 2700,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "BH - 250 mL",
+    "starting": 6600,
+    "deducted": 0,
+    "current": 6600,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "BH - 100 mL",
+    "starting": 7500,
+    "deducted": 0,
+    "current": 7500,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "EQ - 500 mL",
+    "starting": 7200,
+    "deducted": 0,
+    "current": 7200,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "EQ - 250 mL",
+    "starting": 7000,
+    "deducted": 0,
+    "current": 7000,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "EQ - 100 mL",
+    "starting": 4500,
+    "deducted": 0,
+    "current": 4500,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "IM - 1000 mL",
+    "starting": 5800,
+    "deducted": 0,
+    "current": 5800,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "IM - 500 mL",
+    "starting": 1250,
+    "deducted": 0,
+    "current": 1250,
+    "status": "Monitor Stock",
+    "alert": "Prepare Order"
+  },
+  {
+    "name": "IM - 250 mL",
+    "starting": 5700,
+    "deducted": 0,
+    "current": 5700,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "IM - 100 mL",
+    "starting": 3600,
+    "deducted": 0,
+    "current": 3600,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LQ - 1000 mL",
+    "starting": 3800,
+    "deducted": 0,
+    "current": 3800,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LQ - 500 mL",
+    "starting": 4900,
+    "deducted": 0,
+    "current": 4900,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LQ - 250 mL",
+    "starting": 5700,
+    "deducted": 0,
+    "current": 5700,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LQ - 100 mL",
+    "starting": 2000,
+    "deducted": 0,
+    "current": 2000,
+    "status": "Monitor Stock",
+    "alert": "Prepare Order"
+  },
+  {
+    "name": "LL - 1000mL",
+    "starting": 8500,
+    "deducted": 0,
+    "current": 8500,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LL - 500mL",
+    "starting": 3300,
+    "deducted": 0,
+    "current": 3300,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LL - 250mL",
+    "starting": 4000,
+    "deducted": 0,
+    "current": 4000,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "BHT - 1000 mL",
+    "starting": 2800,
+    "deducted": 0,
+    "current": 2800,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "BHT - 500 mL",
+    "starting": 9000,
+    "deducted": 0,
+    "current": 9000,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "BHT - 250 mL",
+    "starting": 4000,
+    "deducted": 95,
+    "current": 3905,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "BHT - 100 mL",
+    "starting": 1800,
+    "deducted": 220,
+    "current": 1580,
+    "status": "Monitor Stock",
+    "alert": "Prepare Order"
+  },
+  {
+    "name": "LK (Old) - 1000 mL",
+    "starting": 7400,
+    "deducted": 0,
+    "current": 7400,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LK (Old) - 500 mL",
+    "starting": 6500,
+    "deducted": 0,
+    "current": 6500,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LK (Old) - 250 mL",
+    "starting": 5200,
+    "deducted": 0,
+    "current": 5200,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LK (Old) - 100 mL",
+    "starting": 3500,
+    "deducted": 0,
+    "current": 3500,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LK (New) - 1000 mL",
+    "starting": 7200,
+    "deducted": 0,
+    "current": 7200,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LK (New) - 500 mL",
+    "starting": 8600,
+    "deducted": 0,
+    "current": 8600,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LK (New) - 250 mL",
+    "starting": 9500,
+    "deducted": 0,
+    "current": 9500,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LT - 1000 mL",
+    "starting": 8800,
+    "deducted": 0,
+    "current": 8800,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LT - 500 mL",
+    "starting": 5000,
+    "deducted": 0,
+    "current": 5000,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LT - 250 mL",
+    "starting": 5500,
+    "deducted": 0,
+    "current": 5500,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LT - 100 mL",
+    "starting": 3800,
+    "deducted": 0,
+    "current": 3800,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "LT - pictures",
+    "starting": 10500,
+    "deducted": 0,
+    "current": 10500,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "L 15 - 500 mL",
+    "starting": 3200,
+    "deducted": 0,
+    "current": 3200,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "L 15 - 250 mL",
+    "starting": 4800,
+    "deducted": 0,
+    "current": 4800,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "L 15 - 90 mL",
+    "starting": 7500,
+    "deducted": 0,
+    "current": 7500,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "L 15 - 30 mL",
+    "starting": 3600,
+    "deducted": 0,
+    "current": 3600,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "L 15 - 90 mL Boxes",
+    "starting": 7400,
+    "deducted": 0,
+    "current": 7400,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "L 15 - 30 mL Boxes",
+    "starting": 6700,
+    "deducted": 0,
+    "current": 6700,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "ONL - 500 mL",
+    "starting": 7200,
+    "deducted": 0,
+    "current": 7200,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "ONL - 250 mL",
+    "starting": 6900,
+    "deducted": 0,
+    "current": 6900,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "ONL - 100 mL",
+    "starting": 4100,
+    "deducted": 0,
+    "current": 4100,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "CG - 5000 mL",
+    "starting": 1500,
+    "deducted": 0,
+    "current": 1500,
+    "status": "Monitor Stock",
+    "alert": "Prepare Order"
+  },
+  {
+    "name": "CG - 2000 mL",
+    "starting": 4300,
+    "deducted": 0,
+    "current": 4300,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "CG - 1000 mL",
+    "starting": 5300,
+    "deducted": 0,
+    "current": 5300,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "HZ - 5000 mL",
+    "starting": 1000,
+    "deducted": 0,
+    "current": 1000,
+    "status": "Low Stock",
+    "alert": "Action: Reorder Soon"
+  },
+  {
+    "name": "HZ - 2000 mL",
+    "starting": 3800,
+    "deducted": 0,
+    "current": 3800,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "HZ - 1000 mL",
+    "starting": 8700,
+    "deducted": 0,
+    "current": 8700,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "PP - 5000 mL",
+    "starting": 1500,
+    "deducted": 0,
+    "current": 1500,
+    "status": "Monitor Stock",
+    "alert": "Prepare Order"
+  },
+  {
+    "name": "PP - 2000 mL",
+    "starting": 4300,
+    "deducted": 0,
+    "current": 4300,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "PP - 1000 mL",
+    "starting": 5300,
+    "deducted": 0,
+    "current": 5300,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "TZ - 250 mL",
+    "starting": 3600,
+    "deducted": 320,
+    "current": 3280,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  },
+  {
+    "name": "TZ - 100 mL",
+    "starting": 5600,
+    "deducted": 780,
+    "current": 4820,
+    "status": "Adequate Stock",
+    "alert": "In Stock"
+  }
+]

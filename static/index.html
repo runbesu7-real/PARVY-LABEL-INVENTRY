@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Batch Label Deduction Agent</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 11l3 3L22 4" />
+            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+          </svg>
+        </div>
+        <div>
+          <h1>Batch Label Deduction Agent</h1>
+          <p>Google Sheets + DuckDB Operations Desk</p>
+        </div>
+      </div>
+
+      <div class="sync-bar" aria-label="Synchronization Controls">
+        <span id="sheetsStatusPill" class="pill warn">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="sheetsStatusText">Checking sheet...</span>
+        </span>
+        <span id="lastSyncPill" class="pill">
+          Last Sync: <strong id="lastSyncText">Never</strong>
+        </span>
+        <button id="reconcileAllBtn" type="button" class="btn btn-warning btn-sm hidden">
+          Reconcile Pending
+        </button>
+        <button id="syncNowBtn" type="button" class="btn btn-sm">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="23 4 23 10 17 10" />
+            <polyline points="1 20 1 14 7 14" />
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+          </svg>
+          <span>Sync Sheet</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="statusBanner" class="status-banner hidden" role="status" aria-live="polite">
+      <div id="statusBannerMessage"></div>
+      <button id="dismissBannerBtn" type="button" class="btn btn-sm" aria-label="Dismiss status message">Dismiss</button>
+    </div>
+
+    <section aria-label="Operations Metrics" class="kpi-grid">
+      <article class="kpi-card">
+        <div class="kpi-label">Extracted Entries</div>
+        <div id="kpiExtracted" class="kpi-value">0</div>
+        <div class="kpi-sub">Active slip lines</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-label">Total Labels to Deduct</div>
+        <div id="kpiTotalLabels" class="kpi-value">0</div>
+        <div class="kpi-sub">Active slip total</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-label">Processed Entries</div>
+        <div id="kpiProcessed" class="kpi-value">0</div>
+        <div class="kpi-sub">Synced deductions</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-label">Failed Entries</div>
+        <div id="kpiFailed" class="kpi-value">0</div>
+        <div class="kpi-sub">Sync errors or conflicts</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-label">Pending Sync</div>
+        <div id="kpiPendingSync" class="kpi-value">0</div>
+        <div id="kpiStockSummary" class="kpi-sub">0 stock batches cached</div>
+      </article>
+    </section>
+
+    <div class="workspace-grid">
+      <!-- Upload Slip Panel -->
+      <section class="card" aria-labelledby="uploadHeading">
+        <div class="card-header">
+          <div>
+            <h2 id="uploadHeading" class="card-title">Upload Slip</h2>
+            <p class="card-subtitle">Upload scan or snap a camera photo</p>
+          </div>
+        </div>
+
+        <div id="dropzone" class="dropzone">
+          <div class="dropzone-icon" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="17 8 12 3 7 8" />
+              <line x1="12" y1="3" x2="12" y2="15" />
+            </svg>
+          </div>
+          <div>Drop paper slip image here or choose an option below.</div>
+          <div class="upload-actions">
+            <label for="fileInput" class="btn btn-primary" role="button" tabindex="0">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                <circle cx="8.5" cy="8.5" r="1.5" />
+                <polyline points="21 15 16 10 5 21" />
+              </svg>
+              <span>Choose Image</span>
+            </label>
+            <input id="fileInput" type="file" accept="image/*" class="sr-only" />
+
+            <label for="cameraInput" class="btn" role="button" tabindex="0">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+                <circle cx="12" cy="13" r="4" />
+              </svg>
+              <span>Take Photo</span>
+            </label>
+            <input id="cameraInput" type="file" accept="image/*" capture="environment" class="sr-only" />
+          </div>
+        </div>
+
+        <div id="imagePreviewBox" class="preview-box hidden">
+          <img id="imagePreviewImg" alt="Uploaded deduction slip preview" />
+          <div class="preview-meta">
+            <span id="imageFileName">slip.jpg</span>
+            <span id="ocrProgressText">Ready</span>
+          </div>
+        </div>
+
+        <div id="recentSlipsContainer" class="recent-slips-list" aria-label="Recent Slips"></div>
+      </section>
+
+      <!-- Deduction Preview Table -->
+      <section class="card" aria-labelledby="previewHeading">
+        <div class="card-header">
+          <div>
+            <h2 id="previewHeading" class="card-title">Deduction Preview</h2>
+            <p id="activeSlipMeta" class="card-subtitle">No slip loaded yet. Upload a paper slip to begin.</p>
+          </div>
+          <div id="slipActionButtons" class="sync-bar hidden">
+            <button id="revalidateBtn" type="button" class="btn btn-sm">Validate &amp; Preview</button>
+            <button id="retrySlipBtn" type="button" class="btn btn-warning btn-sm hidden">Reconcile &amp; Retry Sync</button>
+            <button id="confirmBtn" type="button" class="btn btn-success">Confirm Deduction</button>
+          </div>
+        </div>
+
+        <div id="previewEmptyState" class="empty-state">
+          Upload or photograph a paper slip. Extracted batch numbers, products, and label quantities will appear here in exact slip order for verification before committing.
+        </div>
+
+        <div id="previewTableWrap" class="table-wrap hidden">
+          <table>
+            <thead>
+              <tr>
+                <th>Order</th>
+                <th>Batch</th>
+                <th>Product</th>
+                <th class="num">Available</th>
+                <th class="num">Deduct</th>
+                <th class="num">Remaining</th>
+                <th>Status &amp; Verification</th>
+              </tr>
+            </thead>
+            <tbody id="previewTableBody"></tbody>
+          </table>
+        </div>
+
+        <div id="slipFooter" class="slip-footer hidden">
+          <span id="slipSummaryHint" class="card-subtitle"></span>
+        </div>
+      </section>
+    </div>
+
+    <!-- Deduction History & DuckDB Stock Explorer -->
+    <section class="card" aria-label="History and Stock Explorer">
+      <div class="card-header">
+        <div class="tabs" role="tablist" aria-label="Data Views">
+          <button id="tabHistory" type="button" class="tab-btn" role="tab" aria-selected="true" aria-controls="panelHistory">
+            Deduction History
+          </button>
+          <button id="tabStock" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panelStock">
+            Stock Cache (DuckDB)
+          </button>
+        </div>
+
+        <div class="search-row">
+          <label for="searchInput" class="sr-only">Search by batch number, product name, or slip ID</label>
+          <input
+            id="searchInput"
+            type="search"
+            class="search-input"
+            placeholder="Search by batch number, product name, or slip ID..."
+          />
+          <button id="searchBtn" type="button" class="btn btn-sm">Search</button>
+        </div>
+      </div>
+
+      <div id="panelHistory" role="tabpanel" aria-labelledby="tabHistory">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Slip ID</th>
+                <th>Order</th>
+                <th>Batch</th>
+                <th>Product</th>
+                <th class="num">Deducted</th>
+                <th class="num">Before</th>
+                <th class="num">After</th>
+                <th>Sync Status</th>
+                <th>Time</th>
+              </tr>
+            </thead>
+            <tbody id="historyTableBody"></tbody>
+          </table>
+        </div>
+        <div id="historyEmptyState" class="empty-state hidden">No deduction history matches your search.</div>
+      </div>
+
+      <div id="panelStock" role="tabpanel" aria-labelledby="tabStock" class="hidden">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Batch</th>
+                <th>Product</th>
+                <th class="num">Available Labels</th>
+                <th>Sheet Cell</th>
+                <th>Last Updated</th>
+              </tr>
+            </thead>
+            <tbody id="stockTableBody"></tbody>
+          </table>
+        </div>
+        <div id="stockEmptyState" class="empty-state hidden">No cached stock rows found. Connect Google Sheets and click Sync Sheet.</div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
