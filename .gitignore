@@ -52,5 +52,4 @@ app.*.map.json
 __pycache__/
 .env
 *.db
-*.apk
 build-log.txt

@@ -1,21 +1,24 @@
-# Parvy Pharma - RDA (Rate Difference Adjustment) Mobile & Web App
+# Parvy Pharma - RDA (Rate Difference Adjustment) & Label Inventory App
 
-A high-performance Flutter application built for **Parvy Pharma** to streamline recording Deductions and Rate Difference Adjustments directly into Google Sheets with real-time catalog search and offline caching.
+## About
+
+**Parvy Pharma RDA** (`v1.0.0+1`) is a Flutter mobile and web application with a Python/Gemini AI backend (**Sai**) built for **Parvy Pharma** to manage label inventory, record Rate Difference Adjustments (RDA) and deductions, and sync entries directly to Google Sheets with real-time catalog search and offline caching.
 
 ---
 
-## 📱 Release APK Location
+## 📱 Release APK (`v1.0.0+1`)
 
-The release APK has been compiled and is ready for Android devices:
+The compiled Android release APK is included in this repository:
 
-- **Path**: `build\app\outputs\flutter-apk\app-release.apk`
-- **File size**: ~53 MB
+- **File**: `Parvy-Pharma-RDA.apk` (also output at `build\app\outputs\flutter-apk\app-release.apk`)
+- **Version**: `1.0.0+1`
+- **File size**: ~53.8 MB
 - **Package name**: `com.parvypharma.rda.rda_app`
 - **App Name**: `Parvy Pharma`
 - **App Icon**: Parvy brand logo ("QUALITY THROUGH EXCELLENCE")
 
 ### How to Install on Android
-1. Transfer `app-release.apk` to your Android device via USB cable, WhatsApp, Google Drive, or local file share.
+1. Download `Parvy-Pharma-RDA.apk` from this repository (or transfer it to your Android device).
 2. Tap the `.apk` file on your phone.
 3. If prompted, allow "Install from unknown sources" or "Install unknown apps".
 4. Tap **Install** and open **Parvy Pharma**.
