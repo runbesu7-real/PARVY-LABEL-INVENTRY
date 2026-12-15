@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
@@ -39,6 +40,7 @@ class DeductionEngine:
         self.sheets = sheets
         self.ocr = ocr
         self._write_lock = asyncio.Lock()
+        self._state_rlock = threading.RLock()
         self._last_check_monotonic: float = 0.0
 
     # ------------------------------------------------------------------
@@ -51,6 +53,10 @@ class DeductionEngine:
             return await asyncio.to_thread(self._sync_stock_sync, force)
 
     def _sync_stock_sync(self, force: bool = False) -> SyncResultView:
+        with self._state_rlock:
+            return self._sync_stock_sync_locked(force=force)
+
+    def _sync_stock_sync_locked(self, force: bool = False) -> SyncResultView:
         if not self.sheets.is_configured:
             return SyncResultView(
                 connected=False,
@@ -162,10 +168,7 @@ class DeductionEngine:
                 f"(status: {existing['status']})."
             )
 
-        # Ensure stock cache is fresh before OCR matching
-        if self.sheets.is_configured:
-            await self.sync_stock(force=False)
-
+        # Overlap live Google Sheets freshness check with Gemini Vision OCR
         stock_rows = await asyncio.to_thread(self.db.search_stock, "", 80)
         hint_lines = [
             f"{r['batch_id']} | {r['product_name']}"
@@ -173,12 +176,25 @@ class DeductionEngine:
         ]
         known_hint = "\n".join(hint_lines) if hint_lines else None
 
-        ocr_payload = await asyncio.to_thread(
-            self.ocr.extract_slip,
-            image_bytes,
-            mime_type,
-            known_hint,
-        )
+        if self.sheets.is_configured:
+            ocr_task = asyncio.to_thread(
+                self.ocr.extract_slip,
+                image_bytes,
+                mime_type,
+                known_hint,
+            )
+            sync_task = self.sync_stock(force=False)
+            ocr_res, _sync_res = await asyncio.gather(ocr_task, sync_task, return_exceptions=True)
+            if isinstance(ocr_res, BaseException):
+                raise ocr_res
+            ocr_payload = ocr_res
+        else:
+            ocr_payload = await asyncio.to_thread(
+                self.ocr.extract_slip,
+                image_bytes,
+                mime_type,
+                known_hint,
+            )
 
         if not ocr_payload.entries:
             raise ValueError("No deduction rows could be read from this slip image.")
@@ -196,7 +212,15 @@ class DeductionEngine:
                 entries_dicts,
                 "Slip read successfully.",
             )
-            return await asyncio.to_thread(self._validate_slip_sync, slip_id, ocr_payload.warnings)
+            summary = await asyncio.to_thread(self._validate_slip_sync, slip_id, ocr_payload.warnings)
+            await asyncio.to_thread(
+                self.db.add_episodic_memory,
+                "slip_uploaded",
+                f"Slip {slip_id}: {summary.total_entries} entries, {summary.total_labels} labels (ready={summary.ready_to_confirm})",
+                {"slip_id": slip_id, "flagged": summary.needs_verification_count + summary.unmatched_count + summary.insufficient_count},
+                "OK" if summary.ready_to_confirm else "NEEDS_REVIEW",
+            )
+            return summary
 
     # ------------------------------------------------------------------
     # Sequential Validation & Preview
@@ -211,6 +235,13 @@ class DeductionEngine:
             if edits:
                 edit_dicts = [e.model_dump() for e in edits]
                 await asyncio.to_thread(self.db.apply_entry_edits, slip_id, edit_dicts)
+                await asyncio.to_thread(
+                    self.db.add_episodic_memory,
+                    "slip_edited",
+                    f"Operator edited {len(edit_dicts)} entry/entries on slip {slip_id}",
+                    {"slip_id": slip_id, "edits": edit_dicts},
+                    "OK",
+                )
             if self.sheets.is_configured:
                 await asyncio.to_thread(self._sync_stock_sync, False)
             return await asyncio.to_thread(self._validate_slip_sync, slip_id, None)
@@ -599,11 +630,19 @@ class DeductionEngine:
             messages = [*synced_msgs[:5], summary_msg]
 
         status_res = self.db.update_sync_outcomes(slip_id, outcomes, summary_msg)
-        # Keep sheet_content_hash aligned after a clean full sync
+        self.db.add_episodic_memory(
+            "deduction_sync",
+            f"Slip {slip_id} -> {status_res['slip_status']} ({status_res['processed_entries']} synced, {status_res['failed_entries']} failed)",
+            {"slip_id": slip_id, "status": status_res["slip_status"]},
+            "OK" if status_res["slip_status"] == "COMPLETED" else "PARTIAL",
+        )
+        # Keep sheet_content_hash aligned locally when exact-equivalent, else refresh snapshot
         if status_res["slip_status"] == "COMPLETED":
             try:
-                snap = self.sheets.fetch_stock_snapshot()
-                self.db.set_meta("sheet_content_hash", snap["sheet_hash"])
+                local_hash = self.db.compute_local_sheet_hash()
+                if local_hash is None:
+                    local_hash = self.sheets.fetch_stock_snapshot()["sheet_hash"]
+                self.db.set_meta("sheet_content_hash", local_hash)
                 self._last_check_monotonic = time.monotonic()
             except Exception:
                 pass
@@ -631,6 +670,10 @@ class DeductionEngine:
             return await asyncio.to_thread(self._reconcile_and_retry_sync, slip_id)
 
     def _reconcile_and_retry_sync(self, slip_id: Optional[str] = None) -> Dict[str, Any]:
+        with self._state_rlock:
+            return self._reconcile_and_retry_sync_locked(slip_id=slip_id)
+
+    def _reconcile_and_retry_sync_locked(self, slip_id: Optional[str] = None) -> Dict[str, Any]:
         pending = self.db.get_pending_ledger_items(slip_id=slip_id)
         if not pending:
             return {
@@ -747,10 +790,12 @@ class DeductionEngine:
             )
             self.db.update_sync_outcomes(s_id, outcomes, summary_msg)
 
-        if total_remaining == 0:
+        if slip_id is None and total_remaining == 0:
             try:
-                snap = self.sheets.fetch_stock_snapshot()
-                self.db.set_meta("sheet_content_hash", snap["sheet_hash"])
+                local_hash = self.db.compute_local_sheet_hash()
+                if local_hash is None:
+                    local_hash = self.sheets.fetch_stock_snapshot()["sheet_hash"]
+                self.db.set_meta("sheet_content_hash", local_hash)
                 self._last_check_monotonic = time.monotonic()
             except Exception:
                 pass

@@ -9,8 +9,15 @@ import '../widgets/count_up.dart';
 
 class DeductionHistoryScreen extends StatefulWidget {
   final VoidCallback? onAddDeductionPressed;
+  final double topOverlayInset;
+  final double bottomOverlayInset;
 
-  const DeductionHistoryScreen({super.key, this.onAddDeductionPressed});
+  const DeductionHistoryScreen({
+    super.key,
+    this.onAddDeductionPressed,
+    this.topOverlayInset = 0.0,
+    this.bottomOverlayInset = 0.0,
+  });
 
   @override
   State<DeductionHistoryScreen> createState() => _DeductionHistoryScreenState();
@@ -186,9 +193,12 @@ class _DeductionHistoryScreenState extends State<DeductionHistoryScreen> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
-      backgroundColor: AppColors.canvas(isDark),
+      backgroundColor: widget.topOverlayInset > 0
+          ? Colors.transparent
+          : AppColors.canvas(isDark),
       body: QuantixAmbientBackground(
         isDark: isDark,
+        enabled: widget.topOverlayInset == 0,
         child: RefreshIndicator(
           onRefresh: () async {
             HapticFeedback.mediumImpact();
@@ -203,26 +213,43 @@ class _DeductionHistoryScreenState extends State<DeductionHistoryScreen> {
             }
           },
           color: AppColors.primary(isDark),
-          child: CustomScrollView(
-            physics: const BouncingScrollPhysics(
-              parent: AlwaysScrollableScrollPhysics(),
-            ),
-            slivers: [
-              SliverPersistentHeader(
-                pinned: true,
-                delegate: _DeductionHistorySearchDelegate(
-                  searchController: _searchController,
-                  filterQuery: _filterQuery,
-                  isDark: isDark,
-                  onAddDeductionPressed: widget.onAddDeductionPressed,
-                  onCleanPressed: _cleanInvalidLogs,
-                  entryCount: _entries.length,
-                  totalUnitsDeducted: _totalUnitsDeducted,
-                  syncedCount: _entries.where((e) => e.isSynced).length,
-                  onClearSearch: () {
-                    HapticFeedback.selectionClick();
-                    _searchController.clear();
-                  },
+          child: QuantixScrollEdgeFade(
+            axis: Axis.vertical,
+            fadeLeading: false,
+            fadeTrailing: true,
+            fadeExtent: 24.0,
+            child: CustomScrollView(
+              physics: const BouncingScrollPhysics(
+                parent: AlwaysScrollableScrollPhysics(),
+              ),
+              slivers: [
+              SliverToBoxAdapter(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 800),
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        16,
+                        8 + widget.topOverlayInset,
+                        16,
+                        8,
+                      ),
+                      child: _DeductionHistoryHeaderBlock(
+                        searchController: _searchController,
+                        filterQuery: _filterQuery,
+                        isDark: isDark,
+                        onAddDeductionPressed: widget.onAddDeductionPressed,
+                        onCleanPressed: _cleanInvalidLogs,
+                        entryCount: _entries.length,
+                        totalUnitsDeducted: _totalUnitsDeducted,
+                        syncedCount: _entries.where((e) => e.isSynced).length,
+                        onClearSearch: () {
+                          HapticFeedback.selectionClick();
+                          _searchController.clear();
+                        },
+                      ),
+                    ),
+                  ),
                 ),
               ),
               if (_isLoading && _entries.isEmpty)
@@ -322,7 +349,12 @@ class _DeductionHistoryScreenState extends State<DeductionHistoryScreen> {
                 )
               else
                 SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 92),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    10,
+                    16,
+                    24 + (widget.bottomOverlayInset > 0 ? widget.bottomOverlayInset : 68),
+                  ),
                   sliver: SliverList.separated(
                     itemCount: _filteredEntries.length,
                     separatorBuilder: (context, index) =>
@@ -343,7 +375,8 @@ class _DeductionHistoryScreenState extends State<DeductionHistoryScreen> {
                     },
                   ),
                 ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -364,14 +397,14 @@ class _DeductionHistoryScreenState extends State<DeductionHistoryScreen> {
 
     return InkWell(
       onLongPress: () => _copyEntryDetails(item),
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(24),
       child: QuantixSurfaceCard(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-        borderRadius: 18,
+        borderRadius: 24,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Top Row: #Rank + Batch Pill + (optional Unsynced) + Boxed 3-Dot Menu
+            // Top Row: #Rank + Batch Pill + (optional Unsynced) + Circular 3-Dot Orb
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -391,12 +424,12 @@ class _DeductionHistoryScreenState extends State<DeductionHistoryScreen> {
                       const SizedBox(width: 10),
                       Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
+                          horizontal: 11,
                           vertical: 4.5,
                         ),
                         decoration: BoxDecoration(
                           color: AppColors.primarySoft(isDark),
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(999),
                           border: Border.all(
                             color: AppColors.primary(isDark)
                                 .withValues(alpha: isDark ? 0.40 : 0.30),
@@ -431,9 +464,9 @@ class _DeductionHistoryScreenState extends State<DeductionHistoryScreen> {
                   width: 34,
                   height: 34,
                   decoration: BoxDecoration(
-                    color: AppColors.surfaceNested(isDark),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: AppColors.border(isDark)),
+                    color: AppColors.glassControlFill(isDark),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: AppColors.glassRimSoft(isDark)),
                   ),
                   child: PopupMenuButton<String>(
                     icon: Icon(
@@ -637,7 +670,7 @@ class _DeductionHistoryScreenState extends State<DeductionHistoryScreen> {
   }
 }
 
-class _DeductionHistorySearchDelegate extends SliverPersistentHeaderDelegate {
+class _DeductionHistoryHeaderBlock extends StatelessWidget {
   final TextEditingController searchController;
   final String filterQuery;
   final VoidCallback onClearSearch;
@@ -648,7 +681,7 @@ class _DeductionHistorySearchDelegate extends SliverPersistentHeaderDelegate {
   final int syncedCount;
   final bool isDark;
 
-  _DeductionHistorySearchDelegate({
+  const _DeductionHistoryHeaderBlock({
     required this.searchController,
     required this.filterQuery,
     required this.onClearSearch,
@@ -661,289 +694,207 @@ class _DeductionHistorySearchDelegate extends SliverPersistentHeaderDelegate {
   });
 
   @override
-  double get minExtent => 60.0;
-
-  @override
-  double get maxExtent => 200.0;
-
-  @override
-  Widget build(
-    BuildContext context,
-    double shrinkOffset,
-    bool overlapsContent,
-  ) {
-    final delta = maxExtent - minExtent;
-    final progress = (shrinkOffset / delta).clamp(0.0, 1.0);
-
-    final bgColor = progress > 0.08
-        ? AppColors.surface(isDark).withValues(alpha: 0.96)
-        : Colors.transparent;
-    final borderColor = AppColors.border(isDark);
-
-    final headerOpacity = (1.0 - progress * 1.35).clamp(0.0, 1.0);
-    final gapHeight = 6.0 * (1.0 - progress);
-    final currentExtent = (maxExtent - shrinkOffset).clamp(minExtent, maxExtent);
-    // Reserve 1px border + 14px vertical padding + 42px search bar = 57px
-    final headerHeight = (currentExtent - 58.0 - gapHeight).clamp(0.0, 132.0);
-
-    return Container(
-      decoration: BoxDecoration(
-        color: bgColor,
-        border: Border(
-          bottom: BorderSide(
-            color: progress > 0.08
-                ? borderColor.withValues(alpha: progress)
-                : Colors.transparent,
-            width: 1.0,
-          ),
-        ),
-      ),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 800),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                if (headerHeight > 1)
-                  ClipRect(
-                    child: SizedBox(
-                      height: headerHeight,
-                      child: Opacity(
-                        opacity: headerOpacity,
-                        child: OverflowBox(
-                          minHeight: 0,
-                          maxHeight: double.infinity,
-                          alignment: Alignment.topCenter,
-                          child: Transform.scale(
-                            scale: 1.0 - 0.06 * progress,
-                            alignment: Alignment.topLeft,
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.start,
-                              children: [
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          QuantixGradientText(
-                                            'Deduction Log',
-                                            isDark: isDark,
-                                            style: AppTypography.display(
-                                              isDark,
-                                              size: 20,
-                                            ),
-                                          ),
-                                          const SizedBox(height: 2),
-                                          Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              QuantixLiveDot(
-                                                color: AppColors.primary(isDark),
-                                                size: 5,
-                                              ),
-                                              const SizedBox(width: 5),
-                                              Flexible(
-                                                child: Text(
-                                                  'Live ledger updates',
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: AppTypography.label(
-                                                    isDark,
-                                                    size: 11,
-                                                    weight: FontWeight.w500,
-                                                    color:
-                                                        AppColors.textSecondary(
-                                                            isDark),
-                                                  ),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        if (onCleanPressed != null) ...[
-                                          TelegramBouncyButton(
-                                            onPressed: onCleanPressed,
-                                            height: 32,
-                                            borderRadius: 9,
-                                            backgroundColor:
-                                                AppColors.surfaceNested(isDark),
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 10,
-                                            ),
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Icon(
-                                                  Icons.cleaning_services_rounded,
-                                                  size: 13,
-                                                  color: AppColors.textSecondary(
-                                                      isDark),
-                                                ),
-                                                const SizedBox(width: 4),
-                                                Text(
-                                                  'Clean',
-                                                  style: AppTypography.label(
-                                                    isDark,
-                                                    size: 11.5,
-                                                    color: AppColors.textPrimary(
-                                                        isDark),
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                          const SizedBox(width: 8),
-                                        ],
-                                        if (onAddDeductionPressed != null)
-                                          TelegramBouncyButton(
-                                            onPressed: onAddDeductionPressed,
-                                            height: 32,
-                                            borderRadius: 9,
-                                            backgroundColor:
-                                                AppColors.primary(isDark),
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 12,
-                                            ),
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                const Icon(Icons.add_rounded,
-                                                    size: 15,
-                                                    color: Colors.white),
-                                                const SizedBox(width: 3),
-                                                Text(
-                                                  'New',
-                                                  style: AppTypography.label(
-                                                    isDark,
-                                                    size: 11.5,
-                                                    weight: FontWeight.w700,
-                                                    color: Colors.white,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 10),
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: _statPill(
-                                        iconKind: QuantixIconKind.ledger,
-                                        title: 'Logs',
-                                        numericValue: entryCount,
-                                        color: AppColors.primary(isDark),
-                                        bg: AppColors.primarySoft(isDark),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: _statPill(
-                                        iconKind: QuantixIconKind.trends,
-                                        title: 'Deducted',
-                                        numericValue: totalUnitsDeducted,
-                                        color: AppColors.infoTone(isDark),
-                                        bg: AppColors.infoSoft(isDark),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: _statPill(
-                                        iconKind: QuantixIconKind.sync,
-                                        title: 'Synced',
-                                        numericValue: syncedCount,
-                                        suffix: '/$entryCount',
-                                        color: AppColors.successTone(isDark),
-                                        bg: AppColors.successSoft(isDark),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  QuantixGradientText(
+                    'Deduction Log',
+                    isDark: isDark,
+                    style: AppTypography.display(isDark, size: 22),
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      QuantixLiveDot(
+                        color: AppColors.primary(isDark),
+                        size: 5,
+                      ),
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          'Live ledger updates',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.label(
+                            isDark,
+                            size: 11,
+                            weight: FontWeight.w500,
+                            color: AppColors.textSecondary(isDark),
                           ),
                         ),
                       ),
-                    ),
+                    ],
                   ),
-                if (headerHeight > 1) SizedBox(height: gapHeight),
-                SizedBox(
-                  height: 42,
-                  child: TextField(
-                    controller: searchController,
-                    style: AppTypography.body(isDark, size: 13),
-                    decoration: InputDecoration(
-                      hintText: 'Filter by Batch ID, Product, or Date...',
-                      hintStyle: AppTypography.body(
-                        isDark,
-                        size: 13,
-                        weight: FontWeight.w400,
-                        color: AppColors.textTertiary(isDark),
-                      ),
-                      prefixIcon: Padding(
-                        padding: const EdgeInsets.all(11),
-                        child: QuantixVectorIcon(
-                          kind: QuantixIconKind.search,
-                          size: 18,
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (onCleanPressed != null) ...[
+                  TelegramBouncyButton(
+                    onPressed: onCleanPressed,
+                    height: 32,
+                    borderRadius: 999,
+                    backgroundColor: AppColors.glassControlFill(isDark),
+                    padding: const EdgeInsets.symmetric(horizontal: 11),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.cleaning_services_rounded,
+                          size: 13,
                           color: AppColors.textSecondary(isDark),
                         ),
-                      ),
-                      suffixIcon: filterQuery.isNotEmpty
-                          ? IconButton(
-                              icon: Icon(
-                                Icons.clear_rounded,
-                                size: 18,
-                                color: AppColors.textSecondary(isDark),
-                              ),
-                              onPressed: onClearSearch,
-                            )
-                          : null,
-                      filled: true,
-                      fillColor: AppColors.surface(isDark),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: AppColors.border(isDark)),
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: AppColors.border(isDark)),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(
-                          color: AppColors.primary(isDark),
-                          width: 1.5,
+                        const SizedBox(width: 4),
+                        Text(
+                          'Clean',
+                          style: AppTypography.label(
+                            isDark,
+                            size: 11.5,
+                            color: AppColors.textPrimary(isDark),
+                          ),
                         ),
-                      ),
+                      ],
                     ),
                   ),
-                ),
+                  const SizedBox(width: 8),
+                ],
+                if (onAddDeductionPressed != null)
+                  TelegramBouncyButton(
+                    onPressed: onAddDeductionPressed,
+                    height: 32,
+                    borderRadius: 999,
+                    backgroundColor: AppColors.primary(isDark),
+                    padding: const EdgeInsets.symmetric(horizontal: 13),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.add_rounded,
+                          size: 15,
+                          color: Colors.white,
+                        ),
+                        const SizedBox(width: 3),
+                        Text(
+                          'New',
+                          style: AppTypography.label(
+                            isDark,
+                            size: 11.5,
+                            weight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
               ],
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: _statPill(
+                iconKind: QuantixIconKind.ledger,
+                title: 'Logs',
+                numericValue: entryCount,
+                color: AppColors.primary(isDark),
+                bg: AppColors.primarySoft(isDark),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _statPill(
+                iconKind: QuantixIconKind.trends,
+                title: 'Deducted',
+                numericValue: totalUnitsDeducted,
+                color: AppColors.infoTone(isDark),
+                bg: AppColors.infoSoft(isDark),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _statPill(
+                iconKind: QuantixIconKind.sync,
+                title: 'Synced',
+                numericValue: syncedCount,
+                suffix: '/$entryCount',
+                color: AppColors.successTone(isDark),
+                bg: AppColors.successSoft(isDark),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          height: 44,
+          child: TextField(
+            controller: searchController,
+            style: AppTypography.body(isDark, size: 13),
+            decoration: InputDecoration(
+              hintText: 'Filter by Batch ID, Product, or Date...',
+              hintStyle: AppTypography.body(
+                isDark,
+                size: 13,
+                weight: FontWeight.w400,
+                color: AppColors.textTertiary(isDark),
+              ),
+              prefixIcon: Padding(
+                padding: const EdgeInsets.all(12),
+                child: QuantixVectorIcon(
+                  kind: QuantixIconKind.search,
+                  size: 18,
+                  color: AppColors.textSecondary(isDark),
+                ),
+              ),
+              suffixIcon: filterQuery.isNotEmpty
+                  ? IconButton(
+                      icon: Icon(
+                        Icons.clear_rounded,
+                        size: 18,
+                        color: AppColors.textSecondary(isDark),
+                      ),
+                      onPressed: onClearSearch,
+                    )
+                  : null,
+              filled: true,
+              fillColor: AppColors.glassFieldFill(isDark),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 10,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(999),
+                borderSide: BorderSide(color: AppColors.glassRimSoft(isDark)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(999),
+                borderSide: BorderSide(color: AppColors.glassRimSoft(isDark)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(999),
+                borderSide: BorderSide(
+                  color: AppColors.primary(isDark),
+                  width: 1.5,
+                ),
+              ),
             ),
           ),
         ),
-      ),
+      ],
     );
   }
 
@@ -956,11 +907,11 @@ class _DeductionHistorySearchDelegate extends SliverPersistentHeaderDelegate {
     required Color bg,
   }) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
       decoration: BoxDecoration(
-        color: AppColors.surface(isDark),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.border(isDark)),
+        color: AppColors.glassControlFill(isDark),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.glassRimSoft(isDark)),
         boxShadow: AppColors.cardShadow(isDark),
       ),
       child: Column(
@@ -973,7 +924,7 @@ class _DeductionHistorySearchDelegate extends SliverPersistentHeaderDelegate {
                 padding: const EdgeInsets.all(5),
                 decoration: BoxDecoration(
                   color: bg,
-                  borderRadius: BorderRadius.circular(7),
+                  shape: BoxShape.circle,
                 ),
                 child: QuantixVectorIcon(
                   kind: iconKind,
@@ -1031,14 +982,5 @@ class _DeductionHistorySearchDelegate extends SliverPersistentHeaderDelegate {
         ],
       ),
     );
-  }
-
-  @override
-  bool shouldRebuild(covariant _DeductionHistorySearchDelegate oldDelegate) {
-    return oldDelegate.filterQuery != filterQuery ||
-        oldDelegate.isDark != isDark ||
-        oldDelegate.entryCount != entryCount ||
-        oldDelegate.totalUnitsDeducted != totalUnitsDeducted ||
-        oldDelegate.syncedCount != syncedCount;
   }
 }

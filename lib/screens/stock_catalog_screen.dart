@@ -9,8 +9,15 @@ import '../widgets/count_up.dart';
 
 class StockCatalogScreen extends StatefulWidget {
   final Function(String productName)? onSelectProductForDeduction;
+  final double topOverlayInset;
+  final double bottomOverlayInset;
 
-  const StockCatalogScreen({super.key, this.onSelectProductForDeduction});
+  const StockCatalogScreen({
+    super.key,
+    this.onSelectProductForDeduction,
+    this.topOverlayInset = 0.0,
+    this.bottomOverlayInset = 0.0,
+  });
 
   @override
   State<StockCatalogScreen> createState() => _StockCatalogScreenState();
@@ -88,9 +95,12 @@ class _StockCatalogScreenState extends State<StockCatalogScreen> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
-      backgroundColor: AppColors.canvas(isDark),
+      backgroundColor: widget.topOverlayInset > 0
+          ? Colors.transparent
+          : AppColors.canvas(isDark),
       body: QuantixAmbientBackground(
         isDark: isDark,
+        enabled: widget.topOverlayInset == 0,
         child: RefreshIndicator(
           onRefresh: () async {
             HapticFeedback.mediumImpact();
@@ -105,26 +115,41 @@ class _StockCatalogScreenState extends State<StockCatalogScreen> {
             }
           },
           color: AppColors.primary(isDark),
-          child: CustomScrollView(
-            physics: const BouncingScrollPhysics(
-              parent: AlwaysScrollableScrollPhysics(),
-            ),
-            slivers: [
-              SliverPersistentHeader(
-                pinned: true,
-                delegate: _StockCatalogSearchDelegate(
-                  searchController: _searchController,
-                  searchQuery: _searchQuery,
-                  selectedStatus: _selectedStatus,
-                  isDark: isDark,
-                  totalProducts: _products.length,
-                  onStatusSelected: (status) {
-                    setState(() => _selectedStatus = status);
-                  },
-                  onClearSearch: () {
-                    HapticFeedback.selectionClick();
-                    _searchController.clear();
-                  },
+          child: QuantixScrollEdgeFade(
+            axis: Axis.vertical,
+            fadeLeading: false,
+            fadeTrailing: true,
+            fadeExtent: 24.0,
+            child: CustomScrollView(
+              physics: const BouncingScrollPhysics(
+                parent: AlwaysScrollableScrollPhysics(),
+              ),
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 800),
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                          top: 8 + widget.topOverlayInset,
+                          bottom: 6,
+                        ),
+                        child: _StockCatalogHeaderBlock(
+                        searchController: _searchController,
+                        searchQuery: _searchQuery,
+                        selectedStatus: _selectedStatus,
+                        isDark: isDark,
+                        totalProducts: _products.length,
+                        onStatusSelected: (status) {
+                          setState(() => _selectedStatus = status);
+                        },
+                        onClearSearch: () {
+                          HapticFeedback.selectionClick();
+                          _searchController.clear();
+                        },
+                      ),
+                    ),
+                  ),
                 ),
               ),
               if (_isLoading && _products.isEmpty)
@@ -210,7 +235,12 @@ class _StockCatalogScreenState extends State<StockCatalogScreen> {
                 )
               else
                 SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 92),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    10,
+                    16,
+                    24 + (widget.bottomOverlayInset > 0 ? widget.bottomOverlayInset : 68),
+                  ),
                   sliver: SliverList.separated(
                     itemCount: _filteredProducts.length,
                     separatorBuilder: (context, index) =>
@@ -234,6 +264,7 @@ class _StockCatalogScreenState extends State<StockCatalogScreen> {
             ],
           ),
         ),
+        ),
       ),
     );
   }
@@ -255,19 +286,19 @@ class _StockCatalogScreenState extends State<StockCatalogScreen> {
 
     return QuantixSurfaceCard(
       padding: const EdgeInsets.all(16),
-      borderRadius: 16,
+      borderRadius: 24,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
               Container(
-                width: 34,
-                height: 34,
+                width: 36,
+                height: 36,
                 decoration: BoxDecoration(
-                  color: AppColors.surfaceNested(isDark),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppColors.border(isDark)),
+                  color: AppColors.glassControlFill(isDark),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: AppColors.glassRimSoft(isDark)),
                 ),
                 child: Center(
                   child: QuantixVectorIcon(
@@ -341,10 +372,10 @@ class _StockCatalogScreenState extends State<StockCatalogScreen> {
                     HapticFeedback.lightImpact();
                     widget.onSelectProductForDeduction!(product.productName);
                   },
-                  height: 34,
-                  borderRadius: 9,
+                  height: 36,
+                  borderRadius: 999,
                   backgroundColor: AppColors.primary(isDark),
-                  padding: const EdgeInsets.symmetric(horizontal: 11),
+                  padding: const EdgeInsets.symmetric(horizontal: 13),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -411,7 +442,7 @@ class _StockCatalogScreenState extends State<StockCatalogScreen> {
   }
 }
 
-class _StockCatalogSearchDelegate extends SliverPersistentHeaderDelegate {
+class _StockCatalogHeaderBlock extends StatelessWidget {
   final TextEditingController searchController;
   final String searchQuery;
   final String selectedStatus;
@@ -420,7 +451,7 @@ class _StockCatalogSearchDelegate extends SliverPersistentHeaderDelegate {
   final bool isDark;
   final int totalProducts;
 
-  _StockCatalogSearchDelegate({
+  const _StockCatalogHeaderBlock({
     required this.searchController,
     required this.searchQuery,
     required this.selectedStatus,
@@ -431,274 +462,193 @@ class _StockCatalogSearchDelegate extends SliverPersistentHeaderDelegate {
   });
 
   @override
-  double get minExtent => 100.0;
-
-  @override
-  double get maxExtent => 160.0;
-
-  @override
-  Widget build(
-    BuildContext context,
-    double shrinkOffset,
-    bool overlapsContent,
-  ) {
-    final delta = maxExtent - minExtent;
-    final progress = (shrinkOffset / delta).clamp(0.0, 1.0);
-
-    final bgColor = progress > 0.08
-        ? AppColors.surface(isDark).withValues(alpha: 0.96)
-        : Colors.transparent;
-    final borderColor = AppColors.border(isDark);
-
-    final titleOpacity = (1.0 - progress * 1.35).clamp(0.0, 1.0);
-    final titleHeight = (50.0 * (1.0 - progress)).clamp(0.0, 50.0);
-
-    return Container(
-      decoration: BoxDecoration(
-        color: bgColor,
-        border: Border(
-          bottom: BorderSide(
-            color: progress > 0.08
-                ? borderColor.withValues(alpha: progress)
-                : Colors.transparent,
-            width: 1.0,
-          ),
-        ),
-      ),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 800),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                if (titleHeight > 1)
-                  ClipRect(
-                    child: SizedBox(
-                      height: titleHeight,
-                      child: Opacity(
-                        opacity: titleOpacity,
-                        child: OverflowBox(
-                          minHeight: 0,
-                          maxHeight: double.infinity,
-                          alignment: Alignment.centerLeft,
-                          child: Transform.scale(
-                            scale: 1.0 - 0.10 * progress,
-                            alignment: Alignment.centerLeft,
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              crossAxisAlignment: CrossAxisAlignment.center,
-                              children: [
-                                Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    QuantixGradientText(
-                                      'Stock Catalog',
-                                      isDark: isDark,
-                                      style: AppTypography.display(
-                                        isDark,
-                                        size: 20,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 1),
-                                    Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        CountUp(
-                                          to: totalProducts,
-                                          duration:
-                                              const Duration(milliseconds: 800),
-                                          curve: Curves.easeOutCubic,
-                                          style: AppTypography.numeric(
-                                            isDark,
-                                            size: 11.5,
-                                            weight: FontWeight.w700,
-                                            color: AppColors.primary(isDark),
-                                          ),
-                                        ),
-                                        Text(
-                                          ' Products Tracked • Offline Ready',
-                                          style: AppTypography.label(
-                                            isDark,
-                                            size: 11,
-                                            weight: FontWeight.w500,
-                                            color: AppColors.textSecondary(
-                                                isDark),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: AppColors.primarySoft(isDark),
-                                    borderRadius: BorderRadius.circular(999),
-                                    border: Border.all(
-                                      color: AppColors.primary(isDark)
-                                          .withValues(alpha: 0.35),
-                                    ),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      QuantixLiveDot(
-                                        color: AppColors.successTone(isDark),
-                                        size: 5.5,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        'Live Cache',
-                                        style: AppTypography.label(
-                                          isDark,
-                                          size: 11,
-                                          weight: FontWeight.w700,
-                                          color: AppColors.primary(isDark),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        QuantixGradientText(
+                          'Stock Catalog',
+                          isDark: isDark,
+                          style: AppTypography.display(isDark, size: 22),
+                        ),
+                        const SizedBox(height: 2),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            CountUp(
+                              to: totalProducts,
+                              duration: const Duration(milliseconds: 800),
+                              curve: Curves.easeOutCubic,
+                              style: AppTypography.numeric(
+                                isDark,
+                                size: 11.5,
+                                weight: FontWeight.w700,
+                                color: AppColors.primary(isDark),
+                              ),
                             ),
+                            Flexible(
+                              child: Text(
+                                ' Products Tracked • Offline Ready',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTypography.label(
+                                  isDark,
+                                  size: 11,
+                                  weight: FontWeight.w500,
+                                  color: AppColors.textSecondary(isDark),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.primarySoft(isDark),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: AppColors.primary(isDark).withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        QuantixLiveDot(
+                          color: AppColors.successTone(isDark),
+                          size: 5.5,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Live Cache',
+                          style: AppTypography.label(
+                            isDark,
+                            size: 11,
+                            weight: FontWeight.w700,
+                            color: AppColors.primary(isDark),
                           ),
                         ),
-                      ),
+                      ],
                     ),
                   ),
-                if (titleHeight > 1) SizedBox(height: 6.0 * (1.0 - progress)),
-                SizedBox(
-                  height: 42,
-                  child: TextField(
-                    controller: searchController,
-                    style: AppTypography.body(isDark, size: 13),
-                    decoration: InputDecoration(
-                      hintText: 'Search SKU (e.g. AZ - 100 mL, FM, Rx)...',
-                      hintStyle: AppTypography.body(
-                        isDark,
-                        size: 13,
-                        weight: FontWeight.w400,
-                        color: AppColors.textTertiary(isDark),
+                ],
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                height: 44,
+                child: TextField(
+                  controller: searchController,
+                  style: AppTypography.body(isDark, size: 13),
+                  decoration: InputDecoration(
+                    hintText: 'Search SKU (e.g. AZ - 100 mL, FM, Rx)...',
+                    hintStyle: AppTypography.body(
+                      isDark,
+                      size: 13,
+                      weight: FontWeight.w400,
+                      color: AppColors.textTertiary(isDark),
+                    ),
+                    prefixIcon: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: QuantixVectorIcon(
+                        kind: QuantixIconKind.search,
+                        size: 18,
+                        color: AppColors.textSecondary(isDark),
                       ),
-                      prefixIcon: Padding(
-                        padding: const EdgeInsets.all(11),
-                        child: QuantixVectorIcon(
-                          kind: QuantixIconKind.search,
-                          size: 18,
-                          color: AppColors.textSecondary(isDark),
-                        ),
+                    ),
+                    suffixIcon: searchQuery.isNotEmpty
+                        ? IconButton(
+                            icon: Icon(
+                              Icons.clear_rounded,
+                              size: 18,
+                              color: AppColors.textSecondary(isDark),
+                            ),
+                            onPressed: onClearSearch,
+                          )
+                        : null,
+                    filled: true,
+                    fillColor: AppColors.glassFieldFill(isDark),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 10,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(999),
+                      borderSide: BorderSide(
+                        color: AppColors.glassRimSoft(isDark),
                       ),
-                      suffixIcon: searchQuery.isNotEmpty
-                          ? IconButton(
-                              icon: Icon(
-                                Icons.clear_rounded,
-                                size: 18,
-                                color: AppColors.textSecondary(isDark),
-                              ),
-                              onPressed: onClearSearch,
-                            )
-                          : null,
-                      filled: true,
-                      fillColor: AppColors.surface(isDark),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(999),
+                      borderSide: BorderSide(
+                        color: AppColors.glassRimSoft(isDark),
                       ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: AppColors.border(isDark)),
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: AppColors.border(isDark)),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(
-                          color: AppColors.primary(isDark),
-                          width: 1.5,
-                        ),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(999),
+                      borderSide: BorderSide(
+                        color: AppColors.primary(isDark),
+                        width: 1.5,
                       ),
                     ),
                   ),
                 ),
-                const SizedBox(height: 6),
-                SizedBox(
-                  height: 34,
-                  child: ListView(
-                    scrollDirection: Axis.horizontal,
-                    physics: const BouncingScrollPhysics(),
-                    children: [
-                      _statusFilterChip('All'),
-                      const SizedBox(width: 8),
-                      _statusFilterChip('Adequate Stock'),
-                      const SizedBox(width: 8),
-                      _statusFilterChip('Monitor Stock'),
-                      const SizedBox(width: 8),
-                      _statusFilterChip('Low Stock'),
-                      const SizedBox(width: 8),
-                      _statusFilterChip('Critical Shortage'),
-                    ],
-                  ),
-                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          height: 44,
+          child: QuantixScrollEdgeFade(
+            axis: Axis.horizontal,
+            fadeExtent: 14.0,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              children: [
+                _statusFilterChip('All'),
+                const SizedBox(width: 8),
+                _statusFilterChip('Adequate Stock'),
+                const SizedBox(width: 8),
+                _statusFilterChip('Monitor Stock'),
+                const SizedBox(width: 8),
+                _statusFilterChip('Low Stock'),
+                const SizedBox(width: 8),
+                _statusFilterChip('Critical Shortage'),
               ],
             ),
           ),
         ),
-      ),
+      ],
     );
   }
 
   Widget _statusFilterChip(String label) {
-    final isSelected = selectedStatus == label;
-    return InkWell(
-      onTap: () {
-        HapticFeedback.selectionClick();
-        onStatusSelected(label);
-      },
-      borderRadius: BorderRadius.circular(999),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: isSelected
-              ? AppColors.primarySoft(isDark)
-              : AppColors.surface(isDark),
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: isSelected
-                ? AppColors.primary(isDark).withValues(alpha: 0.65)
-                : AppColors.border(isDark),
-          ),
-        ),
-        child: Center(
-          child: Text(
-            label,
-            style: AppTypography.label(
-              isDark,
-              size: 11.5,
-              weight: isSelected ? FontWeight.w700 : FontWeight.w500,
-              color: isSelected
-                  ? AppColors.primary(isDark)
-                  : AppColors.textSecondary(isDark),
-            ),
-          ),
-        ),
-      ),
+    return QuantixLiquidFilterPill(
+      label: label,
+      selected: selectedStatus == label,
+      onTap: () => onStatusSelected(label),
     );
-  }
-
-  @override
-  bool shouldRebuild(covariant _StockCatalogSearchDelegate oldDelegate) {
-    return oldDelegate.searchQuery != searchQuery ||
-        oldDelegate.selectedStatus != selectedStatus ||
-        oldDelegate.isDark != isDark ||
-        oldDelegate.totalProducts != totalProducts;
   }
 }

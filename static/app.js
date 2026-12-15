@@ -52,6 +52,13 @@
     historyEmptyState: document.getElementById("historyEmptyState"),
     stockTableBody: document.getElementById("stockTableBody"),
     stockEmptyState: document.getElementById("stockEmptyState"),
+    toggleMemoriesBtn: document.getElementById("toggleMemoriesBtn"),
+    memoriesDrawer: document.getElementById("memoriesDrawer"),
+    memoriesContent: document.getElementById("memoriesContent"),
+    agentChatLog: document.getElementById("agentChatLog"),
+    agentChatForm: document.getElementById("agentChatForm"),
+    agentChatInput: document.getElementById("agentChatInput"),
+    agentSendBtn: document.getElementById("agentSendBtn"),
   };
 
   function showBanner(message, tone = "info") {
@@ -576,6 +583,96 @@
     if (e.key === "Enter") {
       if (state.activeTab === "history") loadHistory();
       else loadStock();
+    }
+  });
+
+  function appendAgentMsg(role, text, meta = null) {
+    const empty = el.agentChatLog.querySelector(".empty-state");
+    if (empty) empty.remove();
+    const wrap = document.createElement("div");
+    wrap.className = `agent-msg ${role}`;
+    const body = document.createElement("div");
+    body.textContent = text;
+    wrap.appendChild(body);
+    if (meta) {
+      const metaRow = document.createElement("div");
+      metaRow.className = "agent-msg-meta";
+      const badge = document.createElement("span");
+      badge.className = `badge ${meta.verified ? "valid" : "verify"}`;
+      badge.textContent = meta.self_corrected
+        ? "Verified (Self-Corrected)"
+        : (meta.verified ? `Verified (${Math.round((meta.confidence || 1) * 100)}%)` : "Unverified");
+      metaRow.appendChild(badge);
+      if (meta.tools_used && meta.tools_used.length) {
+        const tools = document.createElement("span");
+        tools.textContent = `Tools: ${meta.tools_used.join(", ")}`;
+        metaRow.appendChild(tools);
+      }
+      wrap.appendChild(metaRow);
+    }
+    el.agentChatLog.appendChild(wrap);
+    el.agentChatLog.scrollTop = el.agentChatLog.scrollHeight;
+  }
+
+  async function refreshAgentMemories() {
+    const data = await apiFetch("/api/agent/memories");
+    const sem = data.semantic || [];
+    const ep = data.episodic || [];
+    el.memoriesContent.replaceChildren();
+    const semTitle = document.createElement("strong");
+    semTitle.textContent = `Semantic Facts (${sem.length}) • Recent Episodes (${ep.length})`;
+    el.memoriesContent.appendChild(semTitle);
+    const list = document.createElement("ul");
+    for (const m of sem.slice(0, 8)) {
+      const li = document.createElement("li");
+      li.textContent = `[${m.category}] ${m.mem_key}: ${m.mem_value}`;
+      list.appendChild(li);
+    }
+    for (const e of ep.slice(0, 5)) {
+      const li = document.createElement("li");
+      li.textContent = `[Episode ${e.event_type}] ${e.summary}`;
+      list.appendChild(li);
+    }
+    if (!sem.length && !ep.length) {
+      const empty = document.createElement("div");
+      empty.textContent = "No cognitive memories stored yet.";
+      el.memoriesContent.appendChild(empty);
+    } else {
+      el.memoriesContent.appendChild(list);
+    }
+  }
+
+  el.toggleMemoriesBtn.addEventListener("click", async () => {
+    const isHidden = el.memoriesDrawer.classList.contains("hidden");
+    el.memoriesDrawer.classList.toggle("hidden", !isHidden);
+    if (isHidden) {
+      await refreshAgentMemories().catch((err) => {
+        el.memoriesContent.textContent = err.message;
+      });
+    }
+  });
+
+  el.agentChatForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const q = el.agentChatInput.value.trim();
+    if (!q) return;
+    el.agentChatInput.value = "";
+    appendAgentMsg("user", q);
+    el.agentSendBtn.disabled = true;
+    try {
+      const res = await apiFetch("/api/agent/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: "web_ops", message: q }),
+      });
+      appendAgentMsg("assistant", res.answer, res);
+      if (!el.memoriesDrawer.classList.contains("hidden")) {
+        refreshAgentMemories().catch(() => {});
+      }
+    } catch (err) {
+      appendAgentMsg("assistant", `Error: ${err.message}`, { verified: false, confidence: 0 });
+    } finally {
+      el.agentSendBtn.disabled = false;
     }
   });
 

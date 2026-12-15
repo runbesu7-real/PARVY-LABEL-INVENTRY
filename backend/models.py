@@ -154,3 +154,44 @@ class DashboardSummaryView(BaseModel):
     active_slip: Optional[SlipSummaryView] = None
     recent_slips: List[Dict[str, Any]] = Field(default_factory=list)
     recent_history: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+# ------------------------------------------------------------------
+# Cognitive Agent & Metacognitive Self-Verification Models
+# ------------------------------------------------------------------
+
+
+class VerificationVerdict(BaseModel):
+    is_correct: bool = Field(
+        description="True only if every number, batch ID, product name, and logical conclusion matches the live DuckDB evidence."
+    )
+    confidence: float = Field(
+        default=1.0,
+        description="Confidence score between 0.0 and 1.0 based on the strength of retrieved SQL evidence.",
+    )
+    issues: List[str] = Field(
+        default_factory=list,
+        description="Concrete factual, arithmetic, or grounding discrepancies found in the draft answer.",
+    )
+    corrected_answer: Optional[str] = Field(
+        default=None,
+        description="If is_correct is false, a concise natural corrected answer grounded strictly in the tool evidence.",
+    )
+
+
+class AgentChatRequest(BaseModel):
+    session_id: str = Field(default="default")
+    message: str
+
+
+class AgentChatResponse(BaseModel):
+    session_id: str
+    answer: str
+    verified: bool
+    self_corrected: bool = False
+    confidence: float = 1.0
+    issues_caught: List[str] = Field(default_factory=list)
+    tools_used: List[str] = Field(default_factory=list)
+    sql_queries: List[str] = Field(default_factory=list)
+    memories_learned: List[str] = Field(default_factory=list)
+    created_at: Optional[str] = None

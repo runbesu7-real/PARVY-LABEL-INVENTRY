@@ -12,25 +12,55 @@ class AppColors {
   static const Color secondaryAccentLight = Color(0xFF7C3AED);
   static const Color secondaryAccentDark = Color(0xFF9D9BFF);
 
-  // Canvas / Scaffold Background
-  static const Color canvasLight = Color(0xFFF5F6FA);
-  static const Color canvasDark = Color(0xFF090A0F);
+  // Canvas / Scaffold Background (Moody Midnight Navy-Slate / Bright Airy Porcelain)
+  static const Color canvasLight = Color(0xFFF6F8FF);
+  static const Color canvasDark = Color(0xFF0B0E17);
 
-  // Atmospheric Top Glow Wash (top-left slate-indigo radiance)
-  static const Color ambientTopLight = Color(0xFFE5E8F8);
-  static const Color ambientTopDark = Color(0xFF1D2136);
+  // Atmospheric Frosted Glass Depth Washes (Pastel Sky/Rose/Indigo in Light; Violet/Crimson-Wine/Teal in Dark)
+  static const Color ambientTopLight = Color(0xFFBAE6FD);
+  static const Color ambientTopDark = Color(0xFF312E81);
+  static const Color ambientRoseLight = Color(0xFFFBCFE8);
+  static const Color ambientRoseDark = Color(0xFF831843);
+  static const Color ambientIndigoLight = Color(0xFFC7D2FE);
+  static const Color ambientIndigoDark = Color(0xFF0E7490);
+
+  // Liquid Glass Surface Tokens (rgba 0.45-0.70 Light frost; low-opacity Dark slate-teal-violet)
+  static Color glassFillTop(bool isDark) => isDark
+      ? const Color(0xFF1E2640).withValues(alpha: 0.56)
+      : const Color(0xFFFFFFFF).withValues(alpha: 0.70);
+  static Color glassFillBottom(bool isDark) => isDark
+      ? const Color(0xFF0D1C2C).withValues(alpha: 0.58)
+      : const Color(0xFFF3F6FF).withValues(alpha: 0.62);
+  static Color glassBarTint(bool isDark) => isDark
+      ? const Color(0xFF0F1629).withValues(alpha: 0.50)
+      : const Color(0xFFFFFFFF).withValues(alpha: 0.50);
+  static Color glassRim(bool isDark) => isDark
+      ? const Color(0xFFFFFFFF).withValues(alpha: 0.34)
+      : const Color(0xFFFFFFFF).withValues(alpha: 0.96);
+  static Color glassRimSoft(bool isDark) => isDark
+      ? const Color(0xFF818CF8).withValues(alpha: 0.24)
+      : const Color(0xFFFFFFFF).withValues(alpha: 0.78);
+  static Color glassFieldFill(bool isDark) => isDark
+      ? const Color(0xFF172036).withValues(alpha: 0.46)
+      : const Color(0xFFFFFFFF).withValues(alpha: 0.74);
+  static Color glassControlFill(bool isDark) => isDark
+      ? const Color(0xFF1C2540).withValues(alpha: 0.52)
+      : const Color(0xFFFFFFFF).withValues(alpha: 0.76);
+  static Color glassActivePill(bool isDark) => isDark
+      ? const Color(0xFF334155).withValues(alpha: 0.55)
+      : const Color(0xFFFFFFFF).withValues(alpha: 0.90);
 
   // Card / Surface Background
   static const Color surfaceLight = Color(0xFFFFFFFF);
-  static const Color surfaceDark = Color(0xFF11131A);
+  static const Color surfaceDark = Color(0xFF101421);
 
   // Elevated / Active Frosted Pill Surface
   static const Color surfaceElevatedLight = Color(0xFFF8F9FE);
-  static const Color surfaceElevatedDark = Color(0xFF191C26);
+  static const Color surfaceElevatedDark = Color(0xFF161C2E);
 
   // Secondary Nested Surface / Inputs
   static const Color surfaceNestedLight = Color(0xFFEEF0F7);
-  static const Color surfaceNestedDark = Color(0xFF161822);
+  static const Color surfaceNestedDark = Color(0xFF121829);
 
   // Borders & Hairline Dividers
   static const Color borderLight = Color(0xFFE2E5F1);
@@ -39,13 +69,13 @@ class AppColors {
   static const Color borderHighlightLight = Color(0xFFC7CDE8);
   static const Color borderHighlightDark = Color(0xFF343952);
 
-  // Typography (WCAG AA >= 4.5:1 verified against respective surfaces)
-  static const Color textPrimaryLight = Color(0xFF0F121E);
-  static const Color textPrimaryDark = Color(0xFFF5F6FA);
-  static const Color textSecondaryLight = Color(0xFF545B73);
-  static const Color textSecondaryDark = Color(0xFF9398AE);
-  static const Color textTertiaryLight = Color(0xFF676F87);
-  static const Color textTertiaryDark = Color(0xFF81879E);
+  // Typography (WCAG AA >= 4.5:1; crisp charcoal ink in Light, crisp slate-white in Dark)
+  static const Color textPrimaryLight = Color(0xFF111827);
+  static const Color textPrimaryDark = Color(0xFFF8FAFC);
+  static const Color textSecondaryLight = Color(0xFF374151);
+  static const Color textSecondaryDark = Color(0xFFCBD5E1);
+  static const Color textTertiaryLight = Color(0xFF4B5563);
+  static const Color textTertiaryDark = Color(0xFF94A3B8);
 
   // Semantic Status Accents
   static const Color success = Color(0xFF10B981);
@@ -151,14 +181,20 @@ class AppColors {
 
   static LinearGradient activeNavGradient(bool isDark) {
     if (isDark) {
-      return const LinearGradient(
-        colors: [Color(0xFF232638), Color(0xFF171924)],
+      return LinearGradient(
+        colors: [
+          Colors.white.withValues(alpha: 0.18),
+          Colors.white.withValues(alpha: 0.08),
+        ],
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
       );
     } else {
-      return const LinearGradient(
-        colors: [Color(0xFFFFFFFF), Color(0xFFF0F2FF)],
+      return LinearGradient(
+        colors: [
+          Colors.white.withValues(alpha: 0.95),
+          const Color(0xFFEBEEFF).withValues(alpha: 0.85),
+        ],
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
       );

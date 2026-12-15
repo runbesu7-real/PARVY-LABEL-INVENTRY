@@ -10,11 +10,15 @@ import '../theme/app_theme.dart';
 class RecordDeductionScreen extends StatefulWidget {
   final Function(int)? onNavigateToTab;
   final String? initialProduct;
+  final double topOverlayInset;
+  final double bottomOverlayInset;
 
   const RecordDeductionScreen({
     super.key,
     this.onNavigateToTab,
     this.initialProduct,
+    this.topOverlayInset = 0.0,
+    this.bottomOverlayInset = 0.0,
   });
 
   @override
@@ -410,263 +414,250 @@ class _RecordDeductionScreenState extends State<RecordDeductionScreen> {
 
     return QuantixAmbientBackground(
       isDark: isDark,
+      enabled: widget.topOverlayInset == 0,
       child: Material(
         color: Colors.transparent,
-        child: Center(
-          child: SingleChildScrollView(
-            physics: const BouncingScrollPhysics(
-              parent: AlwaysScrollableScrollPhysics(),
-            ),
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 88),
-            child: QuantixEntrance(
-              index: 0,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 500),
-                child: QuantixSurfaceCard(
-                  padding: const EdgeInsets.all(22),
-                  borderRadius: 20,
-                  child: Form(
-                    key: _formKey,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        // Live Status & Display Header
+        child: QuantixScrollEdgeFade(
+          axis: Axis.vertical,
+          fadeLeading: false,
+          fadeTrailing: true,
+          fadeExtent: 22.0,
+          child: Center(
+            child: SingleChildScrollView(
+              physics: const BouncingScrollPhysics(
+                parent: AlwaysScrollableScrollPhysics(),
+              ),
+              padding: EdgeInsets.fromLTRB(
+                16,
+                14 + widget.topOverlayInset,
+                16,
+                24 + (widget.bottomOverlayInset > 0 ? widget.bottomOverlayInset : 64),
+              ),
+              child: QuantixEntrance(
+                index: 0,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 500),
+                  child: QuantixSurfaceCard(
+                    padding: const EdgeInsets.symmetric(vertical: 20),
+                    borderRadius: 28,
+                    enableBlur: true,
+                    child: Form(
+                      key: _formKey,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                        // Warning Banner when Sheet Disconnected (omit duplicate synced line)
                         ValueListenableBuilder<SheetConnectionState>(
                           valueListenable:
                               GoogleSheetsService().connectionNotifier,
                           builder: (context, connState, _) {
-                            final isConnected = connState.status ==
-                                SheetConnectionStatus.connected;
-                            final isChecking = connState.status ==
-                                SheetConnectionStatus.checking;
-                            final dotColor = isConnected
-                                ? AppColors.successTone(isDark)
-                                : (isChecking
-                                    ? AppColors.infoTone(isDark)
-                                    : AppColors.warningTone(isDark));
-                            final statusText = isConnected
-                                ? 'Sync Ready • Google Sheets'
-                                : (isChecking
-                                    ? 'Checking Google Sheet...'
-                                    : 'Sheet Not Connected • Offline Queue');
-
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
+                            if (!connState.isWarning) {
+                              return const SizedBox.shrink();
+                            }
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 14),
+                              child: Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.warningSoft(isDark)
+                                      .withValues(alpha: isDark ? 0.85 : 0.92),
+                                  borderRadius: BorderRadius.circular(20),
+                                  border: Border.all(
+                                    color: AppColors.warningTone(isDark)
+                                        .withValues(alpha: 0.4),
+                                  ),
+                                ),
+                                child: Row(
                                   children: [
-                                    QuantixLiveDot(
-                                      color: dotColor,
-                                      size: 6,
-                                      pulse: isConnected || isChecking,
+                                    Icon(
+                                      Icons.warning_amber_rounded,
+                                      size: 18,
+                                      color: AppColors.warningTone(isDark),
                                     ),
-                                    const SizedBox(width: 6),
-                                    Flexible(
+                                    const SizedBox(width: 8),
+                                    Expanded(
                                       child: Text(
-                                        statusText,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
+                                        connState.status ==
+                                                SheetConnectionStatus
+                                                    .notConfigured
+                                            ? 'Google Sheet is not connected. Deductions will only be saved locally.'
+                                            : 'Sheet disconnected: ${connState.message}',
                                         style: AppTypography.label(
                                           isDark,
                                           size: 11.5,
                                           weight: FontWeight.w600,
-                                          color: isConnected || isChecking
-                                              ? AppColors.textSecondary(isDark)
-                                              : dotColor,
+                                          color: AppColors.textPrimary(isDark),
                                         ),
+                                      ),
+                                    ),
+                                    if (widget.onNavigateToTab != null) ...[
+                                      const SizedBox(width: 8),
+                                      InkWell(
+                                        onTap: () =>
+                                            widget.onNavigateToTab!(4),
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: AppColors.warningTone(isDark)
+                                                .withValues(alpha: 0.16),
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          ),
+                                          child: Text(
+                                            'Connect',
+                                            style: AppTypography.label(
+                                              isDark,
+                                              size: 11,
+                                              weight: FontWeight.w700,
+                                              color:
+                                                  AppColors.warningTone(isDark),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                                QuantixGradientText(
+                                  'Record Deduction',
+                                  isDark: isDark,
+                                  style: AppTypography.display(isDark, size: 22),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+
+                          // 1. BATCH ID FIELD (chips bleed cleanly to card right edge)
+                          Row(
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(left: 20),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      'Batch ID',
+                                      style: AppTypography.label(
+                                        isDark,
+                                        size: 13,
+                                        weight: FontWeight.w600,
+                                        color: AppColors.textPrimary(isDark),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '*',
+                                      style: TextStyle(
+                                        color: AppColors.errorTone(isDark),
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 14,
                                       ),
                                     ),
                                   ],
                                 ),
-                                if (connState.isWarning) ...[
-                                  const SizedBox(height: 12),
-                                  Container(
-                                    width: double.infinity,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 10,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: AppColors.warningSoft(isDark),
-                                      borderRadius: BorderRadius.circular(12),
-                                      border: Border.all(
-                                        color: AppColors.warningTone(isDark)
-                                            .withValues(alpha: 0.4),
-                                      ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: QuantixScrollEdgeFade(
+                                  axis: Axis.horizontal,
+                                  fadeExtent: 12.0,
+                                  child: SingleChildScrollView(
+                                    scrollDirection: Axis.horizontal,
+                                    physics: const BouncingScrollPhysics(),
+                                    padding: const EdgeInsets.only(
+                                      left: 2,
+                                      right: 20,
                                     ),
                                     child: Row(
-                                      children: [
-                                        Icon(
-                                          Icons.warning_amber_rounded,
-                                          size: 18,
-                                          color: AppColors.warningTone(isDark),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: Text(
-                                            connState.status ==
-                                                    SheetConnectionStatus
-                                                        .notConfigured
-                                                ? 'Google Sheet is not connected. Deductions will only be saved locally.'
-                                                : 'Sheet disconnected: ${connState.message}',
-                                            style: AppTypography.label(
-                                              isDark,
-                                              size: 11.5,
-                                              weight: FontWeight.w600,
-                                              color:
-                                                  AppColors.textPrimary(isDark),
-                                            ),
-                                          ),
-                                        ),
-                                        if (widget.onNavigateToTab != null) ...[
-                                          const SizedBox(width: 8),
-                                          InkWell(
-                                            onTap: () =>
-                                                widget.onNavigateToTab!(4),
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: _quickBatchPrefixes.map((p) {
+                                        final isPrefixActive = _batchIdController
+                                            .text
+                                            .trim()
+                                            .toUpperCase()
+                                            .startsWith(p);
+                                        return Padding(
+                                          padding:
+                                              const EdgeInsets.only(left: 5),
+                                          child: InkWell(
+                                            onTap: () => _applyBatchPrefix(p),
                                             borderRadius:
-                                                BorderRadius.circular(8),
-                                            child: Container(
+                                                BorderRadius.circular(999),
+                                            child: AnimatedContainer(
+                                              duration: const Duration(
+                                                  milliseconds: 160),
                                               padding:
                                                   const EdgeInsets.symmetric(
-                                                horizontal: 9,
+                                                horizontal: 10,
                                                 vertical: 5,
                                               ),
                                               decoration: BoxDecoration(
-                                                color: AppColors.warningTone(
+                                                color: isPrefixActive
+                                                    ? AppColors.primarySoft(
                                                         isDark)
-                                                    .withValues(alpha: 0.16),
+                                                    : AppColors.glassControlFill(
+                                                        isDark),
                                                 borderRadius:
-                                                    BorderRadius.circular(8),
+                                                    BorderRadius.circular(999),
+                                                border: Border.all(
+                                                  color: isPrefixActive
+                                                      ? AppColors.primary(isDark)
+                                                          .withValues(
+                                                              alpha: 0.55)
+                                                      : AppColors.glassRimSoft(
+                                                          isDark),
+                                                ),
                                               ),
                                               child: Text(
-                                                'Connect',
-                                                style: AppTypography.label(
+                                                p,
+                                                style: AppTypography.mono(
                                                   isDark,
-                                                  size: 11,
+                                                  size: 10.5,
                                                   weight: FontWeight.w700,
-                                                  color: AppColors.warningTone(
-                                                      isDark),
+                                                  color: isPrefixActive
+                                                      ? AppColors.primary(isDark)
+                                                      : AppColors.textSecondary(
+                                                          isDark),
                                                 ),
                                               ),
                                             ),
                                           ),
-                                        ],
-                                      ],
+                                        );
+                                      }).toList(),
                                     ),
                                   ),
-                                ],
-                              ],
-                            );
-                          },
-                        ),
-                        const SizedBox(height: 10),
-                        QuantixGradientText(
-                          'Record Deduction',
-                          isDark: isDark,
-                          style: AppTypography.display(isDark, size: 24),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Log batch label consumption to master ledger',
-                          style: AppTypography.body(
-                            isDark,
-                            size: 12.5,
-                            weight: FontWeight.w400,
-                            color: AppColors.textSecondary(isDark),
-                          ),
-                        ),
-                        const SizedBox(height: 22),
-
-                        // 1. BATCH ID FIELD
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  'Batch ID',
-                                  style: AppTypography.label(
-                                    isDark,
-                                    size: 13,
-                                    weight: FontWeight.w600,
-                                    color: AppColors.textPrimary(isDark),
-                                  ),
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  '*',
-                                  style: TextStyle(
-                                    color: AppColors.errorTone(isDark),
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 14,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(width: 8),
-                            Flexible(
-                              child: SingleChildScrollView(
-                                scrollDirection: Axis.horizontal,
-                                physics: const BouncingScrollPhysics(),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: _quickBatchPrefixes.map((p) {
-                                    final isPrefixActive = _batchIdController
-                                        .text
-                                        .trim()
-                                        .toUpperCase()
-                                        .startsWith(p);
-                                    return Padding(
-                                      padding: const EdgeInsets.only(left: 5),
-                                      child: InkWell(
-                                        onTap: () => _applyBatchPrefix(p),
-                                        borderRadius: BorderRadius.circular(7),
-                                        child: AnimatedContainer(
-                                          duration:
-                                              const Duration(milliseconds: 160),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 4,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: isPrefixActive
-                                                ? AppColors.primarySoft(isDark)
-                                                : AppColors.surfaceNested(
-                                                    isDark),
-                                            borderRadius:
-                                                BorderRadius.circular(7),
-                                            border: Border.all(
-                                              color: isPrefixActive
-                                                  ? AppColors.primary(isDark)
-                                                      .withValues(alpha: 0.5)
-                                                  : AppColors.border(isDark),
-                                            ),
-                                          ),
-                                          child: Text(
-                                            p,
-                                            style: AppTypography.mono(
-                                              isDark,
-                                              size: 10.5,
-                                              weight: FontWeight.w700,
-                                              color: isPrefixActive
-                                                  ? AppColors.primary(isDark)
-                                                  : AppColors.textSecondary(
-                                                      isDark),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    );
-                                  }).toList(),
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
+                            ],
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const SizedBox(height: 8),
                         TextFormField(
                           controller: _batchIdController,
                           textCapitalization: TextCapitalization.characters,
@@ -715,21 +706,21 @@ class _RecordDeductionScreenState extends State<RecordDeductionScreen> {
                         const SizedBox(height: 8),
                         InkWell(
                           onTap: _openProductSelector,
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(20),
                           child: AnimatedContainer(
                             duration: const Duration(milliseconds: 200),
                             width: double.infinity,
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 13,
+                              horizontal: 16,
+                              vertical: 14,
                             ),
                             decoration: BoxDecoration(
-                              color: AppColors.surfaceNested(isDark),
-                              borderRadius: BorderRadius.circular(12),
+                              color: AppColors.glassFieldFill(isDark),
+                              borderRadius: BorderRadius.circular(20),
                               border: Border.all(
                                 color: _selectedProduct != null
                                     ? AppColors.primary(isDark)
-                                    : AppColors.border(isDark),
+                                    : AppColors.glassRimSoft(isDark),
                                 width: _selectedProduct != null ? 1.4 : 1.0,
                               ),
                             ),
@@ -870,8 +861,8 @@ class _RecordDeductionScreenState extends State<RecordDeductionScreen> {
                           onPressed: _submitDeduction,
                           isLoading: _isLoading,
                           backgroundColor: AppColors.primary(isDark),
-                          height: 48,
-                          borderRadius: 12,
+                          height: 50,
+                          borderRadius: 999,
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -893,7 +884,11 @@ class _RecordDeductionScreenState extends State<RecordDeductionScreen> {
                             ],
                           ),
                         ),
-                      ],
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -925,9 +920,9 @@ class _RecordDeductionScreenState extends State<RecordDeductionScreen> {
       curve: Curves.easeOutCubic,
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: AppColors.surfaceNested(isDark),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.borderHighlight(isDark)),
+        color: AppColors.glassControlFill(isDark),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: AppColors.glassRim(isDark)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -992,22 +987,22 @@ class _RecordDeductionScreenState extends State<RecordDeductionScreen> {
         color: AppColors.textTertiary(isDark),
       ),
       filled: true,
-      fillColor: AppColors.surfaceNested(isDark),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+      fillColor: AppColors.glassFieldFill(isDark),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: AppColors.border(isDark)),
+        borderRadius: BorderRadius.circular(20),
+        borderSide: BorderSide(color: AppColors.glassRimSoft(isDark)),
       ),
       enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: AppColors.border(isDark)),
+        borderRadius: BorderRadius.circular(20),
+        borderSide: BorderSide(color: AppColors.glassRimSoft(isDark)),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(20),
         borderSide: BorderSide(color: AppColors.primary(isDark), width: 1.5),
       ),
       errorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(20),
         borderSide: BorderSide(color: AppColors.errorTone(isDark)),
       ),
     );

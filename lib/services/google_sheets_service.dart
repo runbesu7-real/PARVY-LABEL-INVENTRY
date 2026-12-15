@@ -28,6 +28,13 @@ class GoogleSheetsService {
   String _themeMode = 'system';
   List<ProductItem> _cachedProducts = [];
   List<DeductionEntry> _localEntries = [];
+  DateTime? _lastProductsSyncAt;
+  DateTime? _lastProductsAttemptAt;
+  int _fetchGeneration = 0;
+  Future<List<ProductItem>>? _inflightProductsFetch;
+  Future<void> _fileWriteQueue = Future.value();
+  static const Duration _productsTtl = Duration(seconds: 60);
+  static const Duration _retryCooldown = Duration(seconds: 20);
 
   final ValueNotifier<SheetConnectionState> connectionNotifier =
       ValueNotifier<SheetConnectionState>(
@@ -76,16 +83,18 @@ class GoogleSheetsService {
   }
 
   void _writeFileCache(String key, dynamic value) {
-    try {
-      final file = _localFile;
-      if (file != null) {
-        final map = _readFileCache();
-        map[key] = value;
-        file.writeAsStringSync(jsonEncode(map), flush: true);
+    _fileWriteQueue = _fileWriteQueue.then((_) async {
+      try {
+        final file = _localFile;
+        if (file != null) {
+          final map = _readFileCache();
+          map[key] = value;
+          await file.writeAsString(jsonEncode(map));
+        }
+      } catch (e) {
+        debugPrint('File cache write error: $e');
       }
-    } catch (e) {
-      debugPrint('File cache write error: $e');
-    }
+    });
   }
 
   void _saveProductsCache() {
@@ -150,11 +159,9 @@ class GoogleSheetsService {
       debugPrint('Preferences init notice: $e');
     }
 
-    // Verify live Google Sheet connection status on startup
-    await checkSheetConnection();
-
-    // Background fetch - does not block UI rendering or startup
-    fetchProducts().catchError((e) {
+    // Refresh connection status & catalog concurrently without blocking startup
+    checkSheetConnection().catchError((_) => connectionNotifier.value);
+    fetchProducts(forceRefresh: true).catchError((e) {
       debugPrint('Background fetchProducts error: $e');
       return cachedProducts;
     });
@@ -217,6 +224,9 @@ class GoogleSheetsService {
 
   Future<void> saveAppsScriptUrl(String url) async {
     _appsScriptUrl = url.trim();
+    _fetchGeneration++;
+    _lastProductsSyncAt = null;
+    _lastProductsAttemptAt = null;
     _writeFileCache(_prefKeyScriptUrl, _appsScriptUrl);
     try {
       final p = await _prefs;
@@ -313,12 +323,38 @@ class GoogleSheetsService {
   /// Uses Stale-While-Revalidate: returns instantly if products are cached,
   /// then refreshes in background without blocking UI.
   Future<List<ProductItem>> fetchProducts({bool forceRefresh = false}) async {
-    // Return immediately if products are already loaded in memory and not forced
+    final now = DateTime.now();
+    final isFresh = _lastProductsSyncAt != null &&
+        now.difference(_lastProductsSyncAt!) < _productsTtl;
+    final inCooldown = _lastProductsAttemptAt != null &&
+        now.difference(_lastProductsAttemptAt!) < _retryCooldown;
+
+    // Return immediately if cached; only trigger background refresh when TTL & retry cooldown allow
     if (!forceRefresh && _cachedProducts.isNotEmpty) {
-      _revalidateProductsInBackground();
+      if (!isFresh && !inCooldown) {
+        _revalidateProductsInBackground();
+      }
       return _cachedProducts;
     }
 
+    if (!forceRefresh && _inflightProductsFetch != null) {
+      return _inflightProductsFetch!;
+    }
+
+    final gen = forceRefresh ? ++_fetchGeneration : _fetchGeneration;
+    final future = _fetchProductsInternal(gen);
+    _inflightProductsFetch = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inflightProductsFetch, future)) {
+        _inflightProductsFetch = null;
+      }
+    }
+  }
+
+  Future<List<ProductItem>> _fetchProductsInternal(int generation) async {
+    _lastProductsAttemptAt = DateTime.now();
     try {
       // 1. Try Apps Script if configured
       if (hasScriptUrl) {
@@ -330,8 +366,11 @@ class GoogleSheetsService {
             if (data['status'] == 'success' && data['products'] is List) {
               final list = (data['products'] as List).map((e) => ProductItem.fromJson(e)).toList();
               if (list.isNotEmpty) {
-                _cachedProducts = list;
-                _saveProductsCache();
+                if (generation == _fetchGeneration) {
+                  _cachedProducts = list;
+                  _lastProductsSyncAt = DateTime.now();
+                  _saveProductsCache();
+                }
                 return _cachedProducts;
               }
             }
@@ -348,8 +387,11 @@ class GoogleSheetsService {
         final lines = const LineSplitter().convert(response.body);
         final parsed = _parseMasterTrackerCsv(lines);
         if (parsed.isNotEmpty) {
-          _cachedProducts = parsed;
-          _saveProductsCache();
+          if (generation == _fetchGeneration) {
+            _cachedProducts = parsed;
+            _lastProductsSyncAt = DateTime.now();
+            _saveProductsCache();
+          }
           return _cachedProducts;
         }
       }
@@ -366,23 +408,17 @@ class GoogleSheetsService {
   }
 
   void _revalidateProductsInBackground() {
+    if (_inflightProductsFetch != null) return;
     Future.microtask(() async {
       try {
-        if (hasScriptUrl) {
-          final uri = Uri.parse(_appsScriptUrl).replace(queryParameters: {'action': 'products'});
-          final response = await _httpClient.get(uri).timeout(const Duration(seconds: 10));
-          if (response.statusCode == 200) {
-            final data = jsonDecode(response.body);
-            if (data['status'] == 'success' && data['products'] is List) {
-              final list = (data['products'] as List).map((e) => ProductItem.fromJson(e)).toList();
-              if (list.isNotEmpty) {
-                _cachedProducts = list;
-                _saveProductsCache();
-              }
-            }
-          }
-        }
-      } catch (_) {}
+        final gen = _fetchGeneration;
+        final future = _fetchProductsInternal(gen);
+        _inflightProductsFetch = future;
+        await future;
+      } catch (_) {
+      } finally {
+        _inflightProductsFetch = null;
+      }
     });
   }
 
@@ -632,6 +668,7 @@ class GoogleSheetsService {
 
       final sent = await _sendToAppsScript(payload);
       if (sent) {
+        _fetchGeneration++;
         newEntry.isSynced = true;
         _localEntries.insert(0, newEntry);
         await _saveLocalEntries();
@@ -651,6 +688,7 @@ class GoogleSheetsService {
     }
 
     // 3. Fallback: Save in local storage
+    _fetchGeneration++;
     newEntry.isSynced = false;
     _localEntries.insert(0, newEntry);
     await _saveLocalEntries();

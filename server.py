@@ -5,16 +5,19 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend.cognitive_agent import CognitiveAgent
 from backend.config import Settings, load_settings
 from backend.db import DuckDBStore
 from backend.deduction_engine import DeductionEngine
 from backend.models import (
+    AgentChatRequest,
+    AgentChatResponse,
     ConfirmResponseView,
     ConfirmSlipRequest,
     DashboardSummaryView,
@@ -33,6 +36,7 @@ def create_app(
     db: Optional[DuckDBStore] = None,
     sheets: Optional[GoogleSheetsClient] = None,
     ocr: Optional[SlipOCRService] = None,
+    agent_client: Any = None,
 ) -> FastAPI:
     """Create and wire the FastAPI operations app (dependency-injectable for testing)."""
     cfg = settings or load_settings()
@@ -43,21 +47,41 @@ def create_app(
         sheets_client = sheets or GoogleSheetsClient(cfg)
         ocr_service = ocr or SlipOCRService(cfg)
         engine = DeductionEngine(cfg, store, sheets_client, ocr_service)
+        cognitive_agent = CognitiveAgent(cfg, store, engine, client=agent_client)
 
         app.state.settings = cfg
         app.state.db = store
         app.state.sheets = sheets_client
         app.state.ocr = ocr_service
         app.state.engine = engine
+        app.state.cognitive_agent = cognitive_agent
 
+        bg_sync_task: Optional[asyncio.Task[Any]] = None
         if sheets_client.is_configured:
+            async def _safe_startup_sync() -> None:
+                try:
+                    await engine.sync_stock(force=False)
+                except Exception:
+                    pass
+
             try:
-                await engine.sync_stock(force=False)
+                metrics = await asyncio.to_thread(store.get_dashboard_metrics)
+                if metrics["total_stock_rows"] == 0:
+                    await engine.sync_stock(force=False)
+                else:
+                    bg_sync_task = asyncio.create_task(_safe_startup_sync())
             except Exception:
                 # Non-fatal on startup; dashboard displays exact sync state
                 pass
 
         yield
+
+        if bg_sync_task is not None and not bg_sync_task.done():
+            bg_sync_task.cancel()
+            try:
+                await bg_sync_task
+            except (asyncio.CancelledError, Exception):
+                pass
 
         if db is None:
             store.close()
@@ -152,7 +176,15 @@ def create_app(
     @app.get("/api/slips/{slip_id}", response_model=SlipSummaryView)
     async def get_slip(request: Request, slip_id: str) -> SlipSummaryView:
         try:
-            return await _engine(request).validate_slip(slip_id)
+            eng = _engine(request)
+            slip = await asyncio.to_thread(eng.db.get_slip, slip_id)
+            if not slip:
+                raise KeyError(f"Slip '{slip_id}' not found.")
+            return await asyncio.to_thread(
+                eng._build_slip_summary,
+                slip,
+                messages=[slip["status_message"]] if slip.get("status_message") else [],
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -198,6 +230,30 @@ def create_app(
             return await _engine(request).reconcile_and_retry(slip_id=None)
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/agent/chat", response_model=AgentChatResponse)
+    async def agent_chat(request: Request, body: AgentChatRequest) -> AgentChatResponse:
+        agent: CognitiveAgent = request.app.state.cognitive_agent
+        try:
+            return await agent.chat(body.message, session_id=body.session_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.get("/api/agent/memories")
+    async def agent_memories(request: Request, q: str = Query(default="")):
+        store = _db(request)
+        semantic = await asyncio.to_thread(store.get_semantic_memories, q, 30)
+        episodic = await asyncio.to_thread(store.get_episodic_memories, 15)
+        return {"semantic": semantic, "episodic": episodic}
+
+    @app.delete("/api/agent/memories/{mem_key}")
+    async def delete_agent_memory(request: Request, mem_key: str):
+        deleted = await asyncio.to_thread(_db(request).delete_semantic_memory, mem_key)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Memory '{mem_key}' not found.")
+        return {"deleted": True, "mem_key": mem_key}
 
     return app
 

@@ -71,29 +71,51 @@ class SlipOCRService:
         client = self._get_client()
         b64_data = base64.b64encode(image_bytes).decode("utf-8")
 
-        interaction = client.interactions.create(
-            model=self.settings.gemini_ocr_model,
-            system_instruction=SLIP_OCR_SYSTEM_PROMPT,
-            input=[
-                {"type": "text", "text": prompt},
-                {
-                    "type": "image",
-                    "data": b64_data,
-                    "mime_type": clean_mime,
+        def _run_ocr(thinking_level: str, resolution: str) -> OCRSlipPayload:
+            interaction = client.interactions.create(
+                model=self.settings.gemini_ocr_model,
+                system_instruction=SLIP_OCR_SYSTEM_PROMPT,
+                input=[
+                    {"type": "text", "text": prompt},
+                    {
+                        "type": "image",
+                        "data": b64_data,
+                        "mime_type": clean_mime,
+                        "resolution": resolution,
+                    },
+                ],
+                generation_config={
+                    "thinking_level": thinking_level,
+                    "max_output_tokens": 4096,
                 },
-            ],
-            response_format={
-                "type": "text",
-                "mime_type": "application/json",
-                "schema": OCRSlipPayload.model_json_schema(),
-            },
-            store=False,
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": OCRSlipPayload.model_json_schema(),
+                },
+                store=False,
+            )
+            if not interaction.output_text:
+                raise RuntimeError("OCR model returned an empty response.")
+            return OCRSlipPayload.model_validate_json(interaction.output_text)
+
+        initial_level = self.settings.gemini_ocr_thinking_level
+        initial_res = "high" if initial_level in ("high", "xhigh") else "medium"
+        payload = _run_ocr(initial_level, initial_res)
+
+        # Escalate to high resolution + high thinking only if extraction looks weak
+        needs_retry = initial_level not in ("high", "xhigh") and (
+            not payload.entries
+            or any((e.confidence or "").lower() == "low" for e in payload.entries)
         )
+        if needs_retry:
+            try:
+                retried = _run_ocr("high", "high")
+                if len(retried.entries) >= len(payload.entries):
+                    payload = retried
+            except Exception:
+                pass
 
-        if not interaction.output_text:
-            raise RuntimeError("OCR model returned an empty response.")
-
-        payload = OCRSlipPayload.model_validate_json(interaction.output_text)
         # Ensure strict 1..N ordering if the model skipped sequence numbers
         for idx, entry in enumerate(payload.entries, start=1):
             entry.seq_order = idx

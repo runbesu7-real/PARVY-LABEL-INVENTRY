@@ -25,14 +25,27 @@ class AiToolCall {
     this.executionMs = 42,
   });
 
-  Map<String, dynamic> toJson() => {
-    'id': id,
-    'name': name,
-    'arguments': arguments,
-    'result': result,
-    'status': status,
-    'executionMs': executionMs,
-  };
+  Map<String, dynamic> toJson() {
+    dynamic compactResult = result;
+    if (result != null) {
+      try {
+        final encoded = jsonEncode(result);
+        if (encoded.length > 600) {
+          compactResult = {'summary': '${encoded.substring(0, 600)}...'};
+        }
+      } catch (_) {
+        compactResult = null;
+      }
+    }
+    return {
+      'id': id,
+      'name': name,
+      'arguments': arguments,
+      'result': compactResult,
+      'status': status,
+      'executionMs': executionMs,
+    };
+  }
 
   factory AiToolCall.fromJson(Map<String, dynamic> json) => AiToolCall(
     id:
@@ -94,6 +107,9 @@ class AiChatMessage {
   final bool isVoiceMessage;
   final bool isError;
   final bool isLocalFallback;
+  final bool isVerified;
+  final bool selfCorrected;
+  final String? provider;
 
   AiChatMessage({
     required this.id,
@@ -115,6 +131,9 @@ class AiChatMessage {
     this.isVoiceMessage = false,
     this.isError = false,
     this.isLocalFallback = false,
+    this.isVerified = false,
+    this.selfCorrected = false,
+    this.provider,
   }) : timestamp = timestamp ?? DateTime.now(),
        toolCalls =
            toolCalls ??
@@ -211,6 +230,9 @@ class AiChatMessage {
     'audioDurationSeconds': audioDurationSeconds,
     'isError': isError,
     'isLocalFallback': isLocalFallback,
+    'isVerified': isVerified,
+    'selfCorrected': selfCorrected,
+    'provider': provider,
   };
 
   factory AiChatMessage.fromJson(Map<String, dynamic> json) => AiChatMessage(
@@ -240,6 +262,9 @@ class AiChatMessage {
     audioDurationSeconds: json['audioDurationSeconds'] as int?,
     isError: json['isError'] as bool? ?? false,
     isLocalFallback: json['isLocalFallback'] as bool? ?? false,
+    isVerified: json['isVerified'] as bool? ?? false,
+    selfCorrected: json['selfCorrected'] as bool? ?? false,
+    provider: json['provider'] as String?,
   );
 }
 
@@ -326,34 +351,61 @@ class AiAgentService {
   factory AiAgentService() => _instance;
   AiAgentService._internal();
 
+  static const String providerGemini = 'gemini';
+  static const String providerGroq = 'groq';
+
+  static const String _prefKeyActiveProvider = 'sai_ai_provider';
   static const String _prefKeyGeminiKey = 'gemini_api_key';
-  static const String _prefKeyGeminiModel = 'gemini_model_name';
   static const String _prefKeyWorkingModel = 'sai_working_gemini_model';
+  static const String _prefKeyGroqKey = 'groq_api_key';
+  static const String _prefKeyWorkingGroqModel = 'sai_working_groq_model';
   static const String _prefKeyChatHistory = 'sai_chat_history_v2';
   static const String _prefKeyUserMemories = 'sai_user_memories_v2';
+  static const String _prefKeyEpisodicMemories = 'sai_episodic_memories_v1';
   static const String _prefKeyConversationState = 'sai_conversation_state_v2';
 
-  static const String _defaultApiKey =
-      String.fromEnvironment('GEMINI_API_KEY', defaultValue: '');
-  static const String _defaultModel = 'gemini-4-hydrogen';
+  static const String _defaultApiKey = String.fromEnvironment(
+    'GEMINI_API_KEY',
+    defaultValue: '',
+  );
+  static const String _defaultGroqApiKey = String.fromEnvironment(
+    'GROQ_API_KEY',
+    defaultValue: '',
+  );
+  static const String _defaultModel = 'gemini-4-argon';
+  static const String _fastLiteModel = 'gemini-3.5-flash-lite';
+  static const String _defaultGroqModel = 'openai/gpt-oss-120b';
+  static const String _fastGroqCriticModel = 'llama-3.1-8b-instant';
+
+  static const Set<String> groqVisionModels = {
+    'meta-llama/llama-4-scout-17b-16e-instruct',
+    'qwen/qwen3.8-27b',
+  };
 
   SharedPreferences? _prefsInstance;
   Future<SharedPreferences> get _prefs async =>
       _prefsInstance ??= await SharedPreferences.getInstance();
 
   final http.Client _httpClient = http.Client();
+  final ValueNotifier<int> settingsVersion = ValueNotifier<int>(0);
+  String _activeProvider = providerGemini;
   String _apiKey = _defaultApiKey;
-  String _model = _defaultModel;
+  final String _model = _defaultModel;
   String? _workingModel;
+  String _groqApiKey = _defaultGroqApiKey;
+  String? _workingGroqModel;
+  String? _lastGroqModelUsed;
   String? _lastApiError;
   bool _initialized = false;
+  Future<void>? _initFuture;
 
   // Layer 1: Conversation Memory (Active message list, persistent across sessions)
   final List<AiChatMessage> _messages = [];
   List<AiChatMessage> get messages => List.unmodifiable(_messages);
 
-  // Layer 2: Persistent User Memory
+  // Layer 2: Persistent Semantic User Memory & Episodic Event Memory
   final Map<String, Map<String, dynamic>> _userMemories = {};
+  final List<Map<String, dynamic>> _episodicMemories = [];
 
   // Layer 3: Operational Memory (Persistent Multi-Turn Transaction State & Slot Merging)
   ConversationState conversationState = ConversationState(
@@ -379,9 +431,18 @@ class AiAgentService {
   String? get idempotencyKey => conversationState.idempotencyKey;
   set idempotencyKey(String? val) => conversationState.idempotencyKey = val;
 
+  String get activeProvider => _activeProvider;
+  bool get isGroqActive => _activeProvider == providerGroq;
+  String get activeProviderLabel => isGroqActive ? 'Groq' : 'Gemini';
   String get apiKey => _apiKey;
-  String get model => _model;
-  bool get hasApiKey => _apiKey.trim().isNotEmpty;
+  String get groqApiKey => _groqApiKey;
+  String get model => _workingModel ?? _model;
+  String get groqModel =>
+      _lastGroqModelUsed ?? _workingGroqModel ?? _defaultGroqModel;
+  String get activeModel => isGroqActive ? groqModel : model;
+  bool get hasGeminiKey => _apiKey.trim().isNotEmpty;
+  bool get hasGroqKey => _groqApiKey.trim().isNotEmpty;
+  bool get hasApiKey => isGroqActive ? hasGroqKey : hasGeminiKey;
 
   // -------------------------------------------------------------
   // Initialization & Memory Persistence
@@ -389,33 +450,52 @@ class AiAgentService {
 
   Future<void> init() async {
     if (_initialized) return;
+    _initFuture ??= _performInit();
+    await _initFuture;
+  }
+
+  Future<void> _performInit() async {
     try {
       final p = await _prefs;
 
-      // 1. Load API Key & Model
+      // 1. Load Active Provider, API Keys & Models
+      final savedProvider = p.getString(_prefKeyActiveProvider);
+      if (savedProvider == providerGroq || savedProvider == providerGemini) {
+        _activeProvider = savedProvider!;
+      }
+
       final savedKey = p.getString(_prefKeyGeminiKey);
       if (savedKey != null && savedKey.isNotEmpty) {
         _apiKey = savedKey;
       }
-      final savedModel = p.getString(_prefKeyGeminiModel);
-      if (savedModel != null &&
-          savedModel.isNotEmpty &&
-          !savedModel.contains('1.5') &&
-          !savedModel.contains('2.0') &&
-          savedModel != 'gemini-3.8-flash' &&
-          savedModel != 'gemini-3.7-flash') {
-        _model = savedModel;
-      } else {
-        _model = _defaultModel;
-        await p.setString(_prefKeyGeminiModel, _defaultModel);
+      final savedGroqKey = p.getString(_prefKeyGroqKey);
+      if (savedGroqKey != null && savedGroqKey.isNotEmpty) {
+        _groqApiKey = savedGroqKey;
       }
+
+      final savedWorkingGroqModel = p.getString(_prefKeyWorkingGroqModel);
+      if (savedWorkingGroqModel != null &&
+          savedWorkingGroqModel.isNotEmpty &&
+          !groqVisionModels.contains(savedWorkingGroqModel)) {
+        _workingGroqModel = savedWorkingGroqModel;
+      } else if (savedWorkingGroqModel != null) {
+        await p.remove(_prefKeyWorkingGroqModel);
+      }
+
       final savedWorkingModel = p.getString(_prefKeyWorkingModel);
       if (savedWorkingModel != null &&
           savedWorkingModel.isNotEmpty &&
+          !savedWorkingModel.contains('1.5') &&
+          !savedWorkingModel.contains('2.0') &&
           savedWorkingModel != 'gemini-3.8-flash' &&
-          savedWorkingModel != 'gemini-3.7-flash') {
+          savedWorkingModel != 'gemini-3.7-flash' &&
+          savedWorkingModel != 'gemini-3.5-flash' &&
+          savedWorkingModel != 'gemini-4-hydrogen') {
         _workingModel = savedWorkingModel;
+      } else if (savedWorkingModel != null) {
+        await p.remove(_prefKeyWorkingModel);
       }
+      settingsVersion.value++;
 
       // 2. Load Persistent Conversation Memory
       final savedHistory = p.getString(_prefKeyChatHistory);
@@ -446,6 +526,22 @@ class AiAgentService {
           });
         } catch (e) {
           debugPrint('Failed to decode user memories: $e');
+        }
+      }
+
+      // 3b. Load Episodic Memory
+      final savedEpisodes = p.getString(_prefKeyEpisodicMemories);
+      if (savedEpisodes != null && savedEpisodes.isNotEmpty) {
+        try {
+          final List<dynamic> decoded = jsonDecode(savedEpisodes);
+          _episodicMemories.clear();
+          for (final item in decoded) {
+            if (item is Map<String, dynamic>) {
+              _episodicMemories.add(item);
+            }
+          }
+        } catch (e) {
+          debugPrint('Failed to decode episodic memories: $e');
         }
       }
 
@@ -509,6 +605,32 @@ class AiAgentService {
     return _userMemories.values.toList();
   }
 
+  List<Map<String, dynamic>> getEpisodicMemories() {
+    return List.unmodifiable(_episodicMemories);
+  }
+
+  Future<void> recordEpisode(String type, String summary) async {
+    final cleanSummary = summary.trim();
+    if (cleanSummary.isEmpty) return;
+    _episodicMemories.insert(0, {
+      'type': type,
+      'summary': cleanSummary,
+      'timestamp': DateTime.now().toIso8601String(),
+    });
+    if (_episodicMemories.length > 40) {
+      _episodicMemories.removeRange(40, _episodicMemories.length);
+    }
+    try {
+      final p = await _prefs;
+      await p.setString(
+        _prefKeyEpisodicMemories,
+        jsonEncode(_episodicMemories),
+      );
+    } catch (e) {
+      debugPrint('Failed to save episodic memories: $e');
+    }
+  }
+
   Future<void> saveMemory(
     String key,
     String value, [
@@ -542,19 +664,55 @@ class AiAgentService {
     _saveConversationState();
   }
 
+  Future<void> saveProviderSettings({
+    required String provider,
+    required String geminiApiKey,
+    required String groqApiKey,
+  }) async {
+    await init();
+    _activeProvider = provider.trim().toLowerCase() == providerGroq
+        ? providerGroq
+        : providerGemini;
+    _apiKey = geminiApiKey.trim();
+    _groqApiKey = groqApiKey.trim();
+    _lastApiError = null;
+    settingsVersion.value++;
+    try {
+      final p = await _prefs;
+      await p.setString(_prefKeyActiveProvider, _activeProvider);
+      await p.setString(_prefKeyGeminiKey, _apiKey);
+      await p.setString(_prefKeyGroqKey, _groqApiKey);
+    } catch (_) {}
+  }
+
+  Future<void> saveProvider(String provider) async {
+    final normalized = provider.trim().toLowerCase() == providerGroq
+        ? providerGroq
+        : providerGemini;
+    _activeProvider = normalized;
+    _lastApiError = null;
+    settingsVersion.value++;
+    try {
+      final p = await _prefs;
+      await p.setString(_prefKeyActiveProvider, _activeProvider);
+    } catch (_) {}
+  }
+
   Future<void> saveApiKey(String key) async {
     _apiKey = key.trim();
+    settingsVersion.value++;
     try {
       final p = await _prefs;
       await p.setString(_prefKeyGeminiKey, _apiKey);
     } catch (_) {}
   }
 
-  Future<void> saveModel(String modelName) async {
-    _model = modelName.trim();
+  Future<void> saveGroqApiKey(String key) async {
+    _groqApiKey = key.trim();
+    settingsVersion.value++;
     try {
       final p = await _prefs;
-      await p.setString(_prefKeyGeminiModel, _model);
+      await p.setString(_prefKeyGroqKey, _groqApiKey);
     } catch (_) {}
   }
 
@@ -798,7 +956,8 @@ class AiAgentService {
 
     var matched = findMatchingProduct(productName);
     if (matched == null && cleanBatch.isNotEmpty) {
-      final prefixM = RegExp(r'^([A-Za-z0-9]{2,5})\s*[-–/]').firstMatch(cleanBatch);
+      final prefixM = RegExp(r'^([A-Za-z0-9]{2,5})\s*[-–/]')
+          .firstMatch(cleanBatch);
       if (prefixM != null) {
         matched = findMatchingProduct('${prefixM.group(1)} $productName');
       }
@@ -879,7 +1038,8 @@ class AiAgentService {
 
       if (prep['readyToLog'] == true) {
         final officialName = prep['productName'] as String;
-        final avail = runningStock[officialName] ?? (prep['currentStock'] as int);
+        final avail =
+            runningStock[officialName] ?? (prep['currentStock'] as int);
         if (qty > avail) {
           prep['readyToLog'] = false;
           prep['currentStock'] = avail;
@@ -960,6 +1120,12 @@ class AiAgentService {
           return {'saved': true, 'key': key, 'value': value};
         }
         return {'saved': false, 'error': 'Both key and value are required.'};
+      case 'query_inventory_analytics':
+        return SaiSkills.queryInventoryAnalytics(
+          familyPrefix: args['family_prefix']?.toString() ?? '',
+          sortBy: args['sort_by']?.toString() ?? 'lowest_stock',
+          limit: int.tryParse(args['limit']?.toString() ?? '') ?? 15,
+        );
       default:
         return {'error': 'Unknown tool: $toolName'};
     }
@@ -970,6 +1136,7 @@ class AiAgentService {
   // -------------------------------------------------------------
 
   Future<Map<String, dynamic>> testConnectivity() async {
+    await init();
     final report = <String, dynamic>{
       'sheets_tracker': {'status': 'unknown'},
       'sheets_deductions': {'status': 'unknown'},
@@ -977,80 +1144,112 @@ class AiAgentService {
       'apps_script': {'status': 'unknown'},
     };
 
-    // 1. Test Google Sheets Tracker
-    try {
-      final t0 = DateTime.now().millisecondsSinceEpoch;
-      final prods = await GoogleSheetsService().fetchProducts(
-        forceRefresh: true,
-      );
-      final latency = DateTime.now().millisecondsSinceEpoch - t0;
-      report['sheets_tracker'] = {
-        'status': prods.length >= 100 ? 'connected' : 'warning',
-        'sku_count': prods.length,
-        'latency_ms': latency,
-        'sample': prods.take(3).map((p) => p.productName).toList(),
-      };
-    } catch (e) {
-      report['sheets_tracker'] = {'status': 'error', 'error': e.toString()};
-    }
-
-    // 2. Test Google Sheets Deductions Log
-    try {
-      final t0 = DateTime.now().millisecondsSinceEpoch;
-      final logs = await GoogleSheetsService().fetchRecentDeductions();
-      final latency = DateTime.now().millisecondsSinceEpoch - t0;
-      report['sheets_deductions'] = {
-        'status': logs.isNotEmpty ? 'connected' : 'empty',
-        'entry_count': logs.length,
-        'latency_ms': latency,
-      };
-    } catch (e) {
-      report['sheets_deductions'] = {'status': 'error', 'error': e.toString()};
-    }
-
-    // 3. Test Gemini LLM
-    if (hasApiKey) {
+    Future<void> checkTracker() async {
       try {
         final t0 = DateTime.now().millisecondsSinceEpoch;
-        final resp = await _postGemini(
-          jsonEncode({
-            'contents': [
-              {
-                'role': 'user',
-                'parts': [
-                  {'text': 'ping'},
-                ],
-              },
-            ],
-          }),
-          timeoutSeconds: 10,
+        final prods = await GoogleSheetsService().fetchProducts(
+          forceRefresh: true,
         );
+        final latency = DateTime.now().millisecondsSinceEpoch - t0;
+        report['sheets_tracker'] = {
+          'status': prods.length >= 100 ? 'connected' : 'warning',
+          'sku_count': prods.length,
+          'latency_ms': latency,
+          'sample': prods.take(3).map((p) => p.productName).toList(),
+        };
+      } catch (e) {
+        report['sheets_tracker'] = {'status': 'error', 'error': e.toString()};
+      }
+    }
+
+    Future<void> checkDeductions() async {
+      try {
+        final t0 = DateTime.now().millisecondsSinceEpoch;
+        final logs = await GoogleSheetsService().fetchRecentDeductions();
+        final latency = DateTime.now().millisecondsSinceEpoch - t0;
+        report['sheets_deductions'] = {
+          'status': logs.isNotEmpty ? 'connected' : 'empty',
+          'entry_count': logs.length,
+          'latency_ms': latency,
+        };
+      } catch (e) {
+        report['sheets_deductions'] = {
+          'status': 'error',
+          'error': e.toString(),
+        };
+      }
+    }
+
+    Future<void> checkLlm() async {
+      if (!hasApiKey) {
+        report['gemini_llm'] = {
+          'status': 'disabled',
+          'message': 'No $activeProviderLabel API key configured',
+        };
+        return;
+      }
+      try {
+        final t0 = DateTime.now().millisecondsSinceEpoch;
+        final http.Response? resp;
+        if (isGroqActive) {
+          resp = await _postGroq(
+            jsonEncode({
+              'model': _workingGroqModel ?? _defaultGroqModel,
+              'messages': [
+                {'role': 'user', 'content': 'ping'},
+              ],
+              'max_tokens': 8,
+            }),
+            timeoutSeconds: 10,
+          );
+        } else {
+          resp = await _postGemini(
+            jsonEncode({
+              'contents': [
+                {
+                  'role': 'user',
+                  'parts': [
+                    {'text': 'ping'},
+                  ],
+                },
+              ],
+              'generationConfig': {
+                'thinkingConfig': {'thinkingLevel': 'LOW'},
+                'maxOutputTokens': 16,
+              },
+            }),
+            timeoutSeconds: 10,
+          );
+        }
         final latency = DateTime.now().millisecondsSinceEpoch - t0;
         if (resp != null && resp.statusCode == 200) {
           report['gemini_llm'] = {
             'status': 'connected',
-            'model': _workingModel ?? _model,
+            'provider': activeProviderLabel,
+            'model': activeModel,
             'latency_ms': latency,
           };
         } else {
           report['gemini_llm'] = {
             'status': 'error',
-            'message': _lastApiError ?? 'Gemini endpoint unreachable',
+            'message':
+                _lastApiError ?? '$activeProviderLabel endpoint unreachable',
           };
         }
       } catch (e) {
         report['gemini_llm'] = {'status': 'error', 'error': e.toString()};
       }
-    } else {
-      report['gemini_llm'] = {
-        'status': 'disabled',
-        'message': 'No API key configured',
-      };
     }
 
-    // 4. Test Apps Script
-    final scriptUrl = GoogleSheetsService().appsScriptUrl;
-    if (scriptUrl.isNotEmpty) {
+    Future<void> checkAppsScript() async {
+      final scriptUrl = GoogleSheetsService().appsScriptUrl;
+      if (scriptUrl.isEmpty) {
+        report['apps_script'] = {
+          'status': 'offline_ledger',
+          'message': 'No Apps Script URL configured. Deductions queue safely in local offline ledger.',
+        };
+        return;
+      }
       try {
         final res = await GoogleSheetsService().testAppsScriptConnection(
           scriptUrl,
@@ -1065,12 +1264,14 @@ class AiAgentService {
       } catch (e) {
         report['apps_script'] = {'status': 'error', 'error': e.toString()};
       }
-    } else {
-      report['apps_script'] = {
-        'status': 'offline_ledger',
-        'message': 'No Apps Script URL configured. Deductions queue safely in local offline ledger.',
-      };
     }
+
+    await Future.wait([
+      checkTracker(),
+      checkDeductions(),
+      checkLlm(),
+      checkAppsScript(),
+    ]);
 
     return report;
   }
@@ -1087,6 +1288,7 @@ class AiAgentService {
     int? audioDurationSeconds,
     bool isVoice = false,
   }) async {
+    await init();
     final displayText = userText.trim().isNotEmpty
         ? userText
         : (isVoice
@@ -1131,7 +1333,7 @@ class AiAgentService {
           : 'Status: ${deductions['status']}';
 
       final llmStr = llm['status'] == 'connected'
-          ? 'Connected (${llm['model']}, ${llm['latency_ms']}ms)'
+          ? 'Connected (${llm['provider'] ?? activeProviderLabel}: ${llm['model']}, ${llm['latency_ms']}ms)'
           : 'Disconnected (${llm['message'] ?? llm['error'] ?? llm['status']})';
 
       final scriptStr = script['status'] == 'connected'
@@ -1146,7 +1348,7 @@ class AiAgentService {
             '### 📡 Live System Diagnostics\n\n'
             '• **Google Sheets Master Tracker**: $trackerStr\n'
             '• **Google Sheets Deduction Log**: $dedStr\n'
-            '• **Gemini LLM**: $llmStr\n'
+            '• **$activeProviderLabel LLM**: $llmStr\n'
             '• **Google Apps Script**: $scriptStr\n\n'
             'Ready for inventory operations.',
         isUser: false,
@@ -1182,17 +1384,6 @@ class AiAgentService {
         ? _detectImageMimeType(imageBytes, fallback: mimeType)
         : mimeType;
 
-    // 0. Instant local fast-path (<5ms) for deterministic greetings, stock lookups & shortages
-    if (!hasImage &&
-        !isVoice &&
-        conversationState.activeIntent == null &&
-        _canAnswerLocallyFast(cleanLower, userText)) {
-      final fastReply = _runLocalSai(userText);
-      _messages.add(fastReply);
-      _saveChatHistory();
-      return fastReply;
-    }
-
     // Start live sheet catalog refresh in parallel with Vision OCR so we don't block 1-4s upfront
     final Future<List<ProductItem>>? catalogRefreshFuture = hasImage
         ? GoogleSheetsService()
@@ -1201,38 +1392,44 @@ class AiAgentService {
               .catchError((_) => GoogleSheetsService().cachedProducts)
         : null;
 
-    // 1. Try Gemini API for non-deduction questions, vision slip extraction, and general conversation
+    // 1. Live AI reasoning + tool calling using active provider (Gemini or Groq)
     if (hasApiKey) {
       try {
-        final geminiResponse = await _callGeminiApi(
-          userText,
-          imageBytes: imageBytes,
-          mimeType: resolvedMimeType,
-          pendingCatalogRefresh: catalogRefreshFuture,
-        );
-        if (geminiResponse != null) {
-          _messages.add(geminiResponse);
+        final aiResponse = isGroqActive
+            ? await _callGroqApi(
+                userText,
+                imageBytes: imageBytes,
+                mimeType: resolvedMimeType,
+                pendingCatalogRefresh: catalogRefreshFuture,
+              )
+            : await _callGeminiApi(
+                userText,
+                imageBytes: imageBytes,
+                mimeType: resolvedMimeType,
+                pendingCatalogRefresh: catalogRefreshFuture,
+              );
+        if (aiResponse != null) {
+          _messages.add(aiResponse);
           _saveChatHistory();
-          return geminiResponse;
+          return aiResponse;
         }
       } catch (e) {
         _lastApiError = _sanitizeApiError(e.toString());
-        debugPrint(
-          'Gemini API call failed: $e, checking fallback policy',
-        );
+        debugPrint('$activeProviderLabel API call failed: $e');
       }
     }
 
-    // Never silently ignore an uploaded slip photo by dropping into text-only slot prompts
+    // Never silently ignore an uploaded slip photo or substitute canned answers
     if (hasImage) {
       final errDetail = !hasApiKey
-          ? 'No AI Studio API key is configured.'
-          : (_lastApiError ?? 'AI Vision could not parse this slip image.');
+          ? 'No $activeProviderLabel API key is configured.'
+          : (_lastApiError ??
+                '$activeProviderLabel Vision could not parse this slip image.');
       final errorMsg = AiChatMessage(
         id: 'sai_${DateTime.now().millisecondsSinceEpoch}',
         text:
             'Could not read the uploaded deduction slip photo ($errDetail).\n\n'
-            'Please check your AI Studio API key in **Settings -> Sai AI Assistant** (or ensure internet connectivity) and re-send the slip photo.',
+            'Please check your $activeProviderLabel API key in Agent Options or Settings -> Sai AI Assistant and re-send the slip photo.',
         isUser: false,
         isError: true,
         isLocalFallback: true,
@@ -1242,36 +1439,22 @@ class AiAgentService {
       return errorMsg;
     }
 
-    // 2. High-Fidelity Local Sai Conversational Fallback (text-only)
-    final localResponse = _runLocalSai(userText);
-    _messages.add(localResponse);
+    final errReason = !hasApiKey
+        ? 'No $activeProviderLabel API key is configured.'
+        : (_lastApiError ??
+              'Unable to reach $activeProviderLabel AI right now.');
+    final errorResponse = AiChatMessage(
+      id: 'sai_${DateTime.now().millisecondsSinceEpoch}',
+      text:
+          'Unable to answer right now ($errReason)\n\n'
+          'Please check your $activeProviderLabel API key in Agent Options or Settings -> Sai AI Assistant so I can reason directly over your live Google Sheets data.',
+      isUser: false,
+      isError: true,
+      isLocalFallback: true,
+    );
+    _messages.add(errorResponse);
     _saveChatHistory();
-    return localResponse;
-  }
-
-  bool _canAnswerLocallyFast(String cleanLower, String rawText) {
-    if (cleanLower == 'hi' ||
-        cleanLower == 'hello' ||
-        cleanLower == 'hey' ||
-        cleanLower == 'hii') {
-      return true;
-    }
-    if (cleanLower.contains('shortage') ||
-        cleanLower.contains('critical') ||
-        cleanLower.contains('low stock')) {
-      return true;
-    }
-    final isStockQuery =
-        cleanLower.contains('how many') ||
-        cleanLower.contains('how much') ||
-        cleanLower.contains('balance') ||
-        cleanLower.contains('current stock') ||
-        cleanLower.contains('stock of') ||
-        cleanLower.contains('inventory of');
-    if (isStockQuery && findMatchingProduct(rawText) != null) {
-      return true;
-    }
-    return false;
+    return errorResponse;
   }
 
   String _detectImageMimeType(
@@ -1308,7 +1491,7 @@ class AiAgentService {
   void _checkAndSaveUserMemories(String text) {
     final clean = text.toLowerCase().trim();
     final rememberMatch = RegExp(
-      r'\b(?:remember\s+that\s+my|remember\s+my|my)\s+([\w\s]+?)\s+(?:is|are|=|:)\s+([^\n]+)',
+      r'\bremember\s+(?:that\s+)?(?:my\s+)?([\w\s]{2,40}?)\s+(?:is|are|=|:)\s+([^\n]{1,120})',
       caseSensitive: false,
     ).firstMatch(clean);
     if (rememberMatch != null) {
@@ -1327,17 +1510,22 @@ class AiAgentService {
   Future<http.Response?> _postGemini(
     String requestBody, {
     int timeoutSeconds = 18,
+    String? modelOverride,
   }) async {
-    _lastApiError = null;
-    final candidateModels = <String>{
-      ?_workingModel,
-      _model,
-      'gemini-4-hydrogen',
-      'gemini-3.5-flash',
-      'gemini-3.5-flash-lite',
-      'gemini-4-argon',
-      'gemini-flash-latest',
-    }.toList();
+    if (modelOverride == null) {
+      _lastApiError = null;
+    }
+    final candidateModels = modelOverride != null
+        ? <String>{modelOverride, 'gemini-3.6-flash', 'gemini-4-argon'}.toList()
+        : <String>{
+            ?_workingModel,
+            _model,
+            'gemini-4-argon',
+            'gemini-4-hydrogen',
+            'gemini-3.6-flash',
+            _fastLiteModel,
+            'gemini-flash-latest',
+          }.toList();
 
     for (final candidate in candidateModels) {
       final candidateUrl = Uri.parse(
@@ -1353,11 +1541,15 @@ class AiAgentService {
             .timeout(Duration(seconds: timeoutSeconds));
 
         if (r.statusCode == 200) {
-          if (_workingModel != candidate) {
+          if (modelOverride == null && _workingModel != candidate) {
             _workingModel = candidate;
-            _prefs.then((p) => p.setString(_prefKeyWorkingModel, candidate));
+            _prefs
+                .then((p) => p.setString(_prefKeyWorkingModel, candidate))
+                .catchError((_) => false);
           }
-          _lastApiError = null;
+          if (modelOverride == null) {
+            _lastApiError = null;
+          }
           return r;
         }
         String apiMsg = 'HTTP ${r.statusCode}';
@@ -1371,32 +1563,64 @@ class AiAgentService {
             }
           }
         } catch (_) {}
-        _lastApiError = _sanitizeApiError(apiMsg);
-        // Auth or bad-key error will fail identically on every model — fail fast
-        if (r.statusCode == 401 || r.statusCode == 403) {
+        if (modelOverride == null) {
+          _lastApiError = _sanitizeApiError(apiMsg);
+        }
+        // Fail fast on auth or rate limits; allow modelOverride to fall back on 400 (model-specific schema/config)
+        final failFastBadRequest = r.statusCode == 400 && modelOverride == null;
+        if (failFastBadRequest ||
+            r.statusCode == 401 ||
+            r.statusCode == 403 ||
+            r.statusCode == 429) {
           return null;
         }
       } catch (e) {
-        _lastApiError = _sanitizeApiError(e.toString());
+        if (modelOverride == null) {
+          _lastApiError = _sanitizeApiError(e.toString());
+        }
       }
     }
     return null;
   }
 
   String _sanitizeApiError(String raw) {
-    if (_apiKey.isEmpty) return raw;
-    return raw.replaceAll(_apiKey, '[REDACTED]');
+    var clean = raw;
+    if (_apiKey.isNotEmpty) {
+      clean = clean.replaceAll(_apiKey, '[REDACTED]');
+    }
+    if (_groqApiKey.isNotEmpty) {
+      clean = clean.replaceAll(_groqApiKey, '[REDACTED]');
+    }
+    return clean;
   }
 
-  Future<AiChatMessage?> _callGeminiApi(
-    String userPrompt, {
-    Uint8List? imageBytes,
-    String mimeType = 'image/jpeg',
-    Future<List<ProductItem>>? pendingCatalogRefresh,
-  }) async {
-    final hasImage = imageBytes != null && imageBytes.isNotEmpty;
+  String _extractApiErrorMessage(int statusCode, String body) {
+    String apiMsg = 'HTTP $statusCode';
+    try {
+      final parsed = jsonDecode(body);
+      if (parsed is Map) {
+        final errObj = parsed['error'];
+        final errMsg = errObj is Map ? errObj['message']?.toString() : null;
+        if (errMsg != null && errMsg.isNotEmpty) {
+          apiMsg = 'HTTP $statusCode: $errMsg';
+        }
+      }
+    } catch (_) {}
+    return _sanitizeApiError(apiMsg);
+  }
 
+  String _stripThinkTags(String text) {
+    return text
+        .replaceAll(
+          RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false),
+          '',
+        )
+        .trim();
+  }
+
+  String _buildDynamicTurnContext(String userPrompt, bool hasImage) {
     final memoryLines = _userMemories.values
+        .take(8)
         .map((m) => '- ${m['key']}: ${m['value']}')
         .join('\n');
     final memoryBlock = memoryLines.isNotEmpty
@@ -1412,42 +1636,398 @@ class AiAgentService {
               '- Awaiting Confirmation: ${conversationState.awaitingConfirmation}\n'
         : '';
 
-    final systemInstruction = {
-      'parts': [
-        {
-          'text':
-              '${SaiSkills.buildDomainContext()}'
-              '$memoryBlock'
-              '$stateBlock\n'
-              'RESPONSE STYLE: Be concise, natural, fast, and directly helpful. '
-              'Use bold product names and bullet points for clarity.',
-        },
-      ],
-    };
+    final lowerPrompt = userPrompt.toLowerCase();
+    final needsSnapshot =
+        hasImage ||
+        lowerPrompt.contains('deduct') ||
+        lowerPrompt.contains('slip') ||
+        lowerPrompt.contains('batch') ||
+        lowerPrompt.contains('all sku') ||
+        lowerPrompt.contains('catalog');
+    return SaiSkills.buildDynamicContextBlock(
+      episodes: _episodicMemories,
+      includeCatalogSnapshot: needsSnapshot,
+      memoryBlock: memoryBlock,
+      stateBlock: stateBlock,
+    );
+  }
 
-    final List<Map<String, dynamic>> contents = [];
-
-    // Include up to last 6 turns (with compact tool-call summaries) for fast inference
+  List<Map<String, String>> _buildRecentCompactTurns() {
+    final turns = <Map<String, String>>[];
     final recentHistory = _messages.length > 6
         ? _messages.sublist(_messages.length - 6)
         : _messages;
     for (final m in recentHistory) {
       if (identical(m, _messages.last)) continue;
+      final clippedMsg = m.text.length > 450
+          ? '${m.text.substring(0, 450)}...'
+          : m.text;
       final toolSummaryRaw = m.toolCalls.isNotEmpty
           ? ' [Tools: ${m.toolCalls.map((t) => '${t.name}(${jsonEncode(t.arguments)})').join(', ')}]'
           : '';
-      final toolSummary = toolSummaryRaw.length > 160
-          ? '${toolSummaryRaw.substring(0, 160)}...]'
+      final toolSummary = toolSummaryRaw.length > 140
+          ? '${toolSummaryRaw.substring(0, 140)}...]'
           : toolSummaryRaw;
-      final text = '${m.text}$toolSummary'.trim();
+      final text = '$clippedMsg$toolSummary'.trim();
       if (text.isEmpty) continue;
-      contents.add({
-        'role': m.isUser ? 'user' : 'model',
-        'parts': [
-          {'text': text},
+      turns.add({'role': m.isUser ? 'user' : 'assistant', 'text': text});
+    }
+    return turns;
+  }
+
+  Future<http.Response?> _postGroq(
+    String requestBody, {
+    int timeoutSeconds = 18,
+    bool hasImage = false,
+    String? modelOverride,
+  }) async {
+    if (modelOverride == null) {
+      _lastApiError = null;
+    }
+    final List<String> candidateModels;
+    if (modelOverride != null) {
+      candidateModels = <String>{
+        modelOverride,
+        _fastGroqCriticModel,
+        'llama-3.3-70b-versatile',
+      }.toList();
+    } else if (hasImage) {
+      candidateModels = <String>{...groqVisionModels}.toList();
+    } else {
+      candidateModels = <String>{
+        ?_workingGroqModel,
+        _defaultGroqModel,
+        'llama-3.3-70b-versatile',
+        'qwen/qwen3-32b',
+        _fastGroqCriticModel,
+      }.toList();
+    }
+
+    Map<String, dynamic>? decodedBody;
+    try {
+      decodedBody = jsonDecode(requestBody) as Map<String, dynamic>;
+    } catch (_) {}
+
+    final groqUri = Uri.parse(
+      'https://api.groq.com/openai/v1/chat/completions',
+    );
+    for (final candidate in candidateModels) {
+      final bodyForCandidate = decodedBody != null
+          ? jsonEncode({...decodedBody, 'model': candidate})
+          : requestBody;
+      try {
+        final r = await _httpClient
+            .post(
+              groqUri,
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer $_groqApiKey',
+              },
+              body: bodyForCandidate,
+            )
+            .timeout(Duration(seconds: timeoutSeconds));
+
+        if (r.statusCode == 200) {
+          if (modelOverride == null &&
+              !hasImage &&
+              _workingGroqModel != candidate) {
+            _workingGroqModel = candidate;
+            _prefs
+                .then((p) => p.setString(_prefKeyWorkingGroqModel, candidate))
+                .catchError((_) => false);
+          }
+          if (modelOverride == null) {
+            _lastApiError = null;
+            _lastGroqModelUsed = candidate;
+          }
+          return r;
+        }
+        final sanitized = _extractApiErrorMessage(r.statusCode, r.body);
+        if (modelOverride == null) {
+          _lastApiError = sanitized;
+        }
+        if (r.statusCode == 401 || r.statusCode == 403 || r.statusCode == 429) {
+          return null;
+        }
+      } catch (e) {
+        if (modelOverride == null) {
+          _lastApiError = _sanitizeApiError(e.toString());
+        }
+      }
+    }
+    return null;
+  }
+
+  Future<AiChatMessage?> _callGroqApi(
+    String userPrompt, {
+    Uint8List? imageBytes,
+    String mimeType = 'image/jpeg',
+    Future<List<ProductItem>>? pendingCatalogRefresh,
+  }) async {
+    final hasImage = imageBytes != null && imageBytes.isNotEmpty;
+    const systemText =
+        '${SaiSkills.staticDomainInstruction}\n\n'
+        'RESPONSE STYLE: Be concise, natural, fast, and directly helpful. '
+        'Use plain natural prose and clean bullet points (•) without raw ** markdown asterisks.';
+
+    final messages = <Map<String, dynamic>>[
+      {'role': 'system', 'content': systemText},
+      for (final t in _buildRecentCompactTurns())
+        {'role': t['role'], 'content': t['text']},
+    ];
+
+    final dynamicCtx = _buildDynamicTurnContext(userPrompt, hasImage);
+    final promptText = userPrompt.trim().isNotEmpty
+        ? (hasImage
+            ? '$userPrompt\n[If this is a deduction slip, call prepare_batch_deductions immediately with all extracted rows so Confirm & Edit cards render.]'
+            : userPrompt)
+        : (hasImage
+              ? 'Analyze this deduction slip photo and IMMEDIATELY call prepare_batch_deductions with all extracted rows in order.'
+              : 'Hello');
+
+    if (hasImage) {
+      messages.add({
+        'role': 'user',
+        'content': [
+          {'type': 'text', 'text': '$dynamicCtx\nUSER: $promptText'},
+          {
+            'type': 'image_url',
+            'image_url': {
+              'url': 'data:$mimeType;base64,${base64Encode(imageBytes)}',
+            },
+          },
         ],
       });
+    } else {
+      messages.add({
+        'role': 'user',
+        'content': '$dynamicCtx\nUSER: $promptText',
+      });
     }
+
+    String textReply = '';
+    Map<String, dynamic>? executedActionCard;
+    List<Map<String, dynamic>>? executedActionCards;
+    final List<AiToolCall> calls = [];
+    int batchValidCount = 0;
+    int batchFlaggedCount = 0;
+    bool forcedToolRecovery = false;
+
+    for (var round = 0; round < 5; round++) {
+      final useTextRecoveryModel = forcedToolRecovery && hasImage;
+      final requestBody = jsonEncode({
+        'model': _workingGroqModel ?? _defaultGroqModel,
+        'messages': messages,
+        'tools': SaiSkills.openAiTools,
+        'tool_choice': forcedToolRecovery && round > 0 && calls.isEmpty
+            ? 'required'
+            : 'auto',
+        'max_tokens': 2048,
+      });
+
+      final res = await _postGroq(
+        requestBody,
+        timeoutSeconds: (hasImage && !useTextRecoveryModel) ? 25 : 15,
+        hasImage: hasImage && !useTextRecoveryModel,
+      );
+      if (res == null || res.statusCode != 200) {
+        if (round == 0) return null;
+        break;
+      }
+
+      final data = jsonDecode(res.body);
+      final choices = data['choices'] as List<dynamic>?;
+      if (choices == null || choices.isEmpty) break;
+      final messageObj = choices[0]['message'] as Map<String, dynamic>?;
+      if (messageObj == null) break;
+
+      final rawContent = messageObj['content']?.toString() ?? '';
+      final cleanedContent = _stripThinkTags(rawContent);
+      final toolCallsRaw = messageObj['tool_calls'] as List<dynamic>?;
+
+      if (toolCallsRaw == null || toolCallsRaw.isEmpty) {
+        if (cleanedContent.isNotEmpty) {
+          textReply = cleanedContent;
+        }
+        if (!forcedToolRecovery &&
+            executedActionCard == null &&
+            executedActionCards == null &&
+            (hasImage || _hasDeductionIntent(userPrompt)) &&
+            _looksLikeDeductionDraft(cleanedContent)) {
+          forcedToolRecovery = true;
+          // Convert image payload to plain text for tool-capable text models
+          for (final m in messages) {
+            if (m['content'] is List) {
+              m['content'] =
+                  '$dynamicCtx\nUSER: $userPrompt\n[Extracted slip draft follows]';
+            }
+          }
+          messages.add({'role': 'assistant', 'content': cleanedContent});
+          messages.add({
+            'role': 'user',
+            'content':
+                'Call prepare_batch_deductions (if multiple rows) or prepare_deduction (if 1 row) right now with every product_name, batch_id, and quantity listed above.',
+          });
+          continue;
+        }
+        break;
+      }
+
+      messages.add(messageObj);
+      for (final tc in toolCallsRaw) {
+        if (tc is! Map<String, dynamic>) continue;
+        if (pendingCatalogRefresh != null) {
+          await pendingCatalogRefresh;
+          pendingCatalogRefresh = null;
+        }
+        final callId = tc['id']?.toString() ?? 'groq_call_${calls.length}';
+        final fn = (tc['function'] as Map<String, dynamic>?) ?? {};
+        final name = fn['name']?.toString() ?? '';
+        Map<String, dynamic> args = {};
+        final rawArgs = fn['arguments'];
+        if (rawArgs is String && rawArgs.trim().isNotEmpty) {
+          try {
+            final decoded = jsonDecode(rawArgs);
+            if (decoded is Map<String, dynamic>) args = decoded;
+          } catch (_) {}
+        } else if (rawArgs is Map<String, dynamic>) {
+          args = rawArgs;
+        }
+
+        final sw = Stopwatch()..start();
+        final toolResult = executeTool(name, args);
+        sw.stop();
+
+        calls.add(
+          AiToolCall(
+            id: callId,
+            name: name,
+            arguments: args,
+            result: toolResult,
+            executionMs: sw.elapsedMilliseconds,
+          ),
+        );
+
+        if (name == 'prepare_deduction' &&
+            toolResult.containsKey('productName')) {
+          executedActionCard = toolResult;
+        } else if (name == 'prepare_batch_deductions' &&
+            toolResult['readyToLogBatch'] == true) {
+          executedActionCards = (toolResult['items'] as List<dynamic>)
+              .cast<Map<String, dynamic>>();
+          batchValidCount = (toolResult['validCount'] as int?) ?? 0;
+          batchFlaggedCount = (toolResult['flaggedCount'] as int?) ?? 0;
+          recordEpisode(
+            'slip_scan',
+            'Scanned deduction slip: $batchValidCount ready, $batchFlaggedCount flagged.',
+          );
+        }
+
+        messages.add({
+          'role': 'tool',
+          'tool_call_id': callId,
+          'content': jsonEncode(toolResult),
+        });
+      }
+
+      if (executedActionCard != null || executedActionCards != null) {
+        break;
+      }
+    }
+
+    // Deterministic fallback if vision/text model listed rows without calling prepare_* tools
+    if (executedActionCard == null &&
+        executedActionCards == null &&
+        (hasImage || _hasDeductionIntent(userPrompt)) &&
+        _looksLikeDeductionDraft(textReply)) {
+      final recovered = _recoverActionCardsFromDraft(textReply);
+      executedActionCard = recovered['card'] as Map<String, dynamic>?;
+      executedActionCards =
+          recovered['cards'] as List<Map<String, dynamic>>?;
+      batchValidCount = (recovered['validCount'] as int?) ?? 0;
+      batchFlaggedCount = (recovered['flaggedCount'] as int?) ?? 0;
+    }
+
+    if (executedActionCard != null || executedActionCards != null) {
+      textReply = _cleanConfirmationQuestionWhenCardsPresent(textReply);
+    }
+
+    if (textReply.trim().isEmpty &&
+        (executedActionCard != null || executedActionCards != null)) {
+      if (executedActionCards != null) {
+        textReply = batchFlaggedCount > 0
+            ? 'Slip read: $batchValidCount ready, $batchFlaggedCount flagged for review below.'
+            : 'Slip read successfully: $batchValidCount entries matched. Please confirm below:';
+      } else {
+        textReply =
+            'Verified against live stock. Please confirm the deduction below:';
+      }
+    }
+
+    if (textReply.trim().isEmpty && calls.isEmpty) {
+      return null;
+    }
+
+    bool isVerified = false;
+    bool selfCorrected = false;
+    if (executedActionCard == null &&
+        executedActionCards == null &&
+        textReply.trim().isNotEmpty) {
+      final verdict = await _verifyReplyWithCritic(
+        userPrompt,
+        textReply,
+        calls,
+        useGroq: true,
+      );
+      textReply = verdict['reply'] as String;
+      isVerified = verdict['isVerified'] == true;
+      selfCorrected = verdict['selfCorrected'] == true;
+    } else if (executedActionCard != null || executedActionCards != null) {
+      isVerified = true;
+    }
+
+    return breakLoopMessage(
+      textReply,
+      calls,
+      executedActionCard,
+      executedActionCards,
+      isVerified: isVerified,
+      selfCorrected: selfCorrected,
+      provider: providerGroq,
+    );
+  }
+
+  Future<AiChatMessage?> _callGeminiApi(
+    String userPrompt, {
+    Uint8List? imageBytes,
+    String mimeType = 'image/jpeg',
+    Future<List<ProductItem>>? pendingCatalogRefresh,
+  }) async {
+    final hasImage = imageBytes != null && imageBytes.isNotEmpty;
+
+    // Static constant prefix so Gemini implicit context caching hits across every turn
+    const systemInstruction = {
+      'parts': [
+        {
+          'text':
+              '${SaiSkills.staticDomainInstruction}\n\n'
+              'RESPONSE STYLE: Be concise, natural, fast, and directly helpful. '
+              'Use plain natural prose and clean bullet points (•) without raw ** markdown asterisks.',
+        },
+      ],
+    };
+
+    final List<Map<String, dynamic>> contents = [
+      for (final t in _buildRecentCompactTurns())
+        {
+          'role': t['role'] == 'user' ? 'user' : 'model',
+          'parts': [
+            {'text': t['text']},
+          ],
+        },
+    ];
+
+    final dynamicCtx = _buildDynamicTurnContext(userPrompt, hasImage);
 
     final List<Map<String, dynamic>> userParts = [];
     if (hasImage) {
@@ -1464,7 +2044,7 @@ class AiAgentService {
         : (hasImage
               ? 'Analyze this photo and extract any deduction items.'
               : 'Hello');
-    userParts.add({'text': promptText});
+    userParts.add({'text': '$dynamicCtx\nUSER: $promptText'});
     contents.add({'role': 'user', 'parts': userParts});
 
     String textReply = '';
@@ -1472,32 +2052,44 @@ class AiAgentService {
     List<Map<String, dynamic>>? executedActionCards;
     final List<AiToolCall> calls = [];
 
-    // Multi-turn tool-calling loop (up to 5 rounds) so Gemini reasons over real tool outputs
+    // Multi-turn tool-calling loop (up to 5 rounds) with LOW thinking for fast inference
     int batchValidCount = 0;
     int batchFlaggedCount = 0;
+    final thinkingLevel = hasImage ? 'MEDIUM' : 'LOW';
+    bool forcedToolRecovery = false;
 
     for (var round = 0; round < 5; round++) {
-      final requestBody = jsonEncode({
+      final requestMap = <String, dynamic>{
         'contents': contents,
         'tools': [
           {'function_declarations': SaiSkills.toolDeclarations},
         ],
         'system_instruction': systemInstruction,
-      });
+        'generationConfig': {
+          'thinkingConfig': {'thinkingLevel': thinkingLevel},
+          'maxOutputTokens': 2048,
+        },
+      };
+      if (forcedToolRecovery && round > 0 && calls.isEmpty) {
+        requestMap['tool_config'] = {
+          'function_calling_config': {
+            'mode': 'ANY',
+            'allowed_function_names': [
+              'prepare_batch_deductions',
+              'prepare_deduction',
+            ],
+          },
+        };
+      }
+      final requestBody = jsonEncode(requestMap);
 
       final res = await _postGemini(
         requestBody,
-        timeoutSeconds: hasImage ? 30 : 18,
+        timeoutSeconds: hasImage ? 25 : 15,
       );
       if (res == null || res.statusCode != 200) {
-        return round == 0
-            ? null
-            : breakLoopMessage(
-                textReply,
-                calls,
-                executedActionCard,
-                executedActionCards,
-              );
+        if (round == 0) return null;
+        break;
       }
 
       final data = jsonDecode(res.body);
@@ -1535,7 +2127,8 @@ class AiAgentService {
             ),
           );
 
-          if (name == 'prepare_deduction' && toolResult['readyToLog'] == true) {
+          if (name == 'prepare_deduction' &&
+              toolResult.containsKey('productName')) {
             executedActionCard = toolResult;
           } else if (name == 'prepare_batch_deductions' &&
               toolResult['readyToLogBatch'] == true) {
@@ -1543,6 +2136,10 @@ class AiAgentService {
                 .cast<Map<String, dynamic>>();
             batchValidCount = (toolResult['validCount'] as int?) ?? 0;
             batchFlaggedCount = (toolResult['flaggedCount'] as int?) ?? 0;
+            recordEpisode(
+              'slip_scan',
+              'Scanned deduction slip: $batchValidCount ready, $batchFlaggedCount flagged.',
+            );
           }
 
           functionResponses.add({
@@ -1552,6 +2149,26 @@ class AiAgentService {
             },
           });
         }
+      }
+
+      if (functionResponses.isEmpty &&
+          !forcedToolRecovery &&
+          executedActionCard == null &&
+          executedActionCards == null &&
+          (hasImage || _hasDeductionIntent(userPrompt)) &&
+          _looksLikeDeductionDraft(textReply)) {
+        forcedToolRecovery = true;
+        contents.add({'role': 'model', 'parts': parts});
+        contents.add({
+          'role': 'user',
+          'parts': [
+            {
+              'text':
+                  'Call prepare_batch_deductions (if multiple rows) or prepare_deduction (if 1 row) right now for every item listed above.',
+            },
+          ],
+        });
+        continue;
       }
 
       // Return immediately if an interactive confirmation card is ready or no tools were called
@@ -1565,6 +2182,23 @@ class AiAgentService {
       contents.add({'role': 'model', 'parts': parts});
       contents.add({'role': 'user', 'parts': functionResponses});
     }
+
+    if (executedActionCard == null &&
+        executedActionCards == null &&
+        (hasImage || _hasDeductionIntent(userPrompt)) &&
+        _looksLikeDeductionDraft(textReply)) {
+      final recovered = _recoverActionCardsFromDraft(textReply);
+      executedActionCard = recovered['card'] as Map<String, dynamic>?;
+      executedActionCards =
+          recovered['cards'] as List<Map<String, dynamic>>?;
+      batchValidCount = (recovered['validCount'] as int?) ?? 0;
+      batchFlaggedCount = (recovered['flaggedCount'] as int?) ?? 0;
+    }
+
+    if (executedActionCard != null || executedActionCards != null) {
+      textReply = _cleanConfirmationQuestionWhenCardsPresent(textReply);
+    }
+
     if (textReply.trim().isEmpty &&
         (executedActionCard != null || executedActionCards != null)) {
       if (executedActionCards != null) {
@@ -1581,11 +2215,31 @@ class AiAgentService {
       return null;
     }
 
+    bool isVerified = false;
+    bool selfCorrected = false;
+    if (executedActionCard == null &&
+        executedActionCards == null &&
+        textReply.trim().isNotEmpty) {
+      final verdict = await _verifyReplyWithCritic(
+        userPrompt,
+        textReply,
+        calls,
+      );
+      textReply = verdict['reply'] as String;
+      isVerified = verdict['isVerified'] == true;
+      selfCorrected = verdict['selfCorrected'] == true;
+    } else if (executedActionCard != null || executedActionCards != null) {
+      isVerified = true;
+    }
+
     return breakLoopMessage(
       textReply,
       calls,
       executedActionCard,
       executedActionCards,
+      isVerified: isVerified,
+      selfCorrected: selfCorrected,
+      provider: providerGemini,
     );
   }
 
@@ -1593,8 +2247,11 @@ class AiAgentService {
     String textReply,
     List<AiToolCall> calls,
     Map<String, dynamic>? executedActionCard,
-    List<Map<String, dynamic>>? executedActionCards,
-  ) {
+    List<Map<String, dynamic>>? executedActionCards, {
+    bool isVerified = false,
+    bool selfCorrected = false,
+    String? provider,
+  }) {
     return AiChatMessage(
       id: 'asst_${DateTime.now().millisecondsSinceEpoch}',
       text: textReply.trim().isNotEmpty ? textReply.trim() : 'Done.',
@@ -1602,7 +2259,389 @@ class AiAgentService {
       toolCalls: calls,
       actionCard: executedActionCard,
       actionCards: executedActionCards,
+      isVerified: isVerified,
+      selfCorrected: selfCorrected,
+      provider: provider,
     );
+  }
+
+  bool _hasDeductionIntent(String prompt) {
+    final p = prompt.toLowerCase();
+    if (p.contains('history') || p.contains('recent') || p.contains('report')) {
+      return false;
+    }
+    return p.contains('deduct') ||
+        p.contains('slip') ||
+        p.contains('log this') ||
+        p.contains('minus') ||
+        p.contains('remove') ||
+        p.contains('consume');
+  }
+
+  bool _looksLikeDeductionDraft(String text) {
+    if (text.trim().isEmpty) return false;
+    final lower = text.toLowerCase();
+    final hasCue = lower.contains('deduct') ||
+        lower.contains('slip') ||
+        lower.contains('lock these in') ||
+        lower.contains('batch');
+    int itemLines = 0;
+    final lineRegex = RegExp(
+      r'^(?:[•\-\*]|\d+[\.\)])?\s*.+?[:\-–—]\s*\d+(?:\s*units?)?\s*$',
+      caseSensitive: false,
+    );
+    for (final rawLine in text.split('\n')) {
+      final line = rawLine.trim();
+      if (line.isNotEmpty && lineRegex.hasMatch(line)) {
+        itemLines++;
+      }
+    }
+    return itemLines >= 1 && (hasCue || itemLines >= 2);
+  }
+
+  String _cleanConfirmationQuestionWhenCardsPresent(String text) {
+    final cleaned = text
+        .replaceAll(
+          RegExp(
+            r'\n*(?:Should I lock these in\??|Should I log these\??|Would you like me to (?:log|deduct|confirm) these\??)\s*$',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .trim();
+    return cleaned;
+  }
+
+  Map<String, dynamic> _recoverActionCardsFromDraft(String draft) {
+    final parsedItems = <Map<String, dynamic>>[];
+    String currentBatch = '';
+    final headingBatchRegex = RegExp(
+      r'^(?:[•\-\*]|\d+[\.\)])?\s*(?:batch\s*[:#\-]?\s*)?([A-Za-z]{2,5}\s*[-–]\s*\d{3,6})\s*$',
+      caseSensitive: false,
+    );
+    final parenBatchRegex = RegExp(
+      r'[\(\[]\s*(?:batch\s*[:#\-]?\s*)?([A-Za-z]{2,5}\s*[-–]\s*[A-Za-z0-9]{2,8})\s*[\)\]]',
+      caseSensitive: false,
+    );
+    final rowRegex = RegExp(
+      r'^(?:[•\-\*]|\d+[\.\)])?\s*(.+?)\s*(?:[:\-–—]|qty\s*[:=]?\s*)\s*(\d+)(?:\s*(?:units?|pcs?|bottles?))?\s*$',
+      caseSensitive: false,
+    );
+
+    for (final rawLine in draft.split('\n')) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+
+      final headMatch = headingBatchRegex.firstMatch(line);
+      if (headMatch != null && !line.toLowerCase().contains('ml')) {
+        currentBatch = headMatch.group(1)!.replaceAll(' ', '').toUpperCase();
+        continue;
+      }
+
+      final rowMatch = rowRegex.firstMatch(line);
+      if (rowMatch == null) continue;
+
+      var prodPart = rowMatch.group(1)!.trim();
+      final qty = int.tryParse(rowMatch.group(2) ?? '') ?? 0;
+      if (qty <= 0) continue;
+
+      var rowBatch = currentBatch;
+      final batchInLine = parenBatchRegex.firstMatch(prodPart);
+      if (batchInLine != null) {
+        rowBatch = batchInLine.group(1)!.replaceAll(' ', '').toUpperCase();
+        prodPart = prodPart.replaceAll(parenBatchRegex, '').trim();
+      } else {
+        final pipeBatch = RegExp(
+          r'\|\s*(?:batch\s*[:#\-]?\s*)?([A-Za-z0-9\-]{3,12})',
+          caseSensitive: false,
+        ).firstMatch(prodPart);
+        if (pipeBatch != null) {
+          rowBatch = pipeBatch.group(1)!.trim().toUpperCase();
+          prodPart = prodPart.replaceAll(pipeBatch.group(0)!, '').trim();
+        }
+      }
+
+      // If prodPart is just volume like "250 mL" and batch prefix is known (e.g. "LL-2601"), prepend prefix
+      if (!RegExp(r'^[A-Za-z]{2,5}\b').hasMatch(prodPart) &&
+          rowBatch.contains('-')) {
+        final prefix = rowBatch.split('-').first.trim();
+        if (prefix.length >= 2) {
+          prodPart = '$prefix - $prodPart';
+        }
+      }
+
+      parsedItems.add({
+        'product_name': prodPart,
+        'batch_id': rowBatch.isNotEmpty ? rowBatch : 'BATCH-01',
+        'quantity': qty,
+      });
+    }
+
+    if (parsedItems.isEmpty) return {};
+    if (parsedItems.length == 1) {
+      final single = parsedItems.first;
+      final card = prepareDeduction(
+        productName: single['product_name'] as String,
+        batchId: single['batch_id'] as String,
+        quantity: single['quantity'] as int,
+      );
+      return {'card': card, 'validCount': card['readyToLog'] == true ? 1 : 0};
+    }
+
+    final batch = prepareBatchDeductions(parsedItems);
+    final items = (batch['items'] as List<dynamic>?)?.cast<Map<String, dynamic>>();
+    return {
+      'cards': items,
+      'validCount': batch['validCount'] ?? 0,
+      'flaggedCount': batch['flaggedCount'] ?? 0,
+    };
+  }
+
+  void _collectNumericValues(dynamic node, Set<double> out, {String? keyName}) {
+    if (node is num) {
+      out.add(node.toDouble());
+      return;
+    }
+    if (node is Map) {
+      for (final entry in node.entries) {
+        final k = entry.key.toString();
+        // Skip product/batch name strings so volume numbers like "250" don't satisfy stock checks
+        if (k == 'productName' || k == 'batchId' || k == 'date') continue;
+        _collectNumericValues(entry.value, out, keyName: k);
+      }
+      return;
+    }
+    if (node is List) {
+      for (final item in node) {
+        _collectNumericValues(item, out, keyName: keyName);
+      }
+    }
+  }
+
+  /// Instant deterministic verification before paying an LLM critic round-trip.
+  bool _canVerifyDeterministically(String draftReply, List<AiToolCall> calls) {
+    final hasDigits = RegExp(r'\d').hasMatch(draftReply);
+    final hasInventoryClaim = RegExp(
+      r'\b(stock|shortage|critical|monitor|adequate|deduct\w*|sync\w*|batch|labels?|remaining|balance|slip)\b',
+      caseSensitive: false,
+    ).hasMatch(draftReply);
+
+    if (calls.isEmpty) {
+      return !hasDigits && !hasInventoryClaim;
+    }
+    const simpleDeterministicTools = {
+      'check_stock',
+      'calculate_rda',
+      'save_user_preference',
+    };
+    if (calls.any((c) => !simpleDeterministicTools.contains(c.name))) {
+      return false;
+    }
+
+    final allowedNums = <double>{};
+    for (final c in calls) {
+      _collectNumericValues(c.result, allowedNums);
+    }
+
+    // Strip SKU name volume tags (e.g. "250 mL", "500ml", "B-101") before checking standalone numbers
+    final cleanedReply = draftReply
+        .replaceAll(
+          RegExp(
+            r'\b\d+(?:\.\d+)?\s*(?:ml|mg|gm|kg|lt|l)\b',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(RegExp(r'[A-Za-z]+-?\d+'), '')
+        .replaceAll(',', '');
+    final numbers = RegExp(r'\b\d+(?:\.\d+)?\b')
+        .allMatches(cleanedReply)
+        .map((m) => double.tryParse(m.group(0)!))
+        .whereType<double>()
+        .toList();
+    return numbers.every((n) => allowedNums.any((a) => (a - n).abs() < 0.01));
+  }
+
+  /// Metacognitive critic pass verifying factual accuracy and math against live Sheets + tool outputs.
+  Future<Map<String, dynamic>> _verifyReplyWithCritic(
+    String userPrompt,
+    String draftReply,
+    List<AiToolCall> calls, {
+    bool useGroq = false,
+  }) async {
+    if (_canVerifyDeterministically(draftReply, calls)) {
+      return {'reply': draftReply, 'isVerified': true, 'selfCorrected': false};
+    }
+
+    try {
+      final products = GoogleSheetsService().cachedProducts;
+      final qLower = '$userPrompt $draftReply'.toLowerCase();
+      const unitStopwords = {'ml', 'mg', 'gm', 'kg', 'lt', 'l'};
+      final relevantProducts = products
+          .where((p) {
+            final name = p.productName.toLowerCase();
+            final tokens = name
+                .split(RegExp(r'[\s\-_/]+'))
+                .where(
+                  (t) =>
+                      t.length >= 2 &&
+                      !unitStopwords.contains(t) &&
+                      !RegExp(r'^\d+$').hasMatch(t),
+                );
+            return qLower.contains(name) ||
+                tokens.any((t) => qLower.contains(t));
+          })
+          .take(15)
+          .map(
+            (p) => {
+              'product': p.productName,
+              'currentStock': p.currentStock,
+              'status': p.stockStatus,
+              'alert': p.shortageAlert,
+            },
+          )
+          .toList();
+
+      final evidenceList = calls
+          .map((c) => {'tool': c.name, 'args': c.arguments, 'result': c.result})
+          .toList();
+      final evidenceStr = jsonEncode(evidenceList);
+      final boundedEvidence = evidenceStr.length > 4000
+          ? evidenceStr.substring(0, 4000)
+          : evidenceStr;
+      final snapshotStr = jsonEncode({
+        'totalSkus': products.length,
+        'matchingRows': relevantProducts,
+      });
+
+      final criticSystemPrompt =
+          'You are Sai\'s Metacognitive Verification Critic. '
+          'Verify DRAFT_REPLY against TOOL_EVIDENCE and LIVE_SHEET_SNAPSHOT.\n'
+          '1. Every SKU name, batch ID, stock count, shortage, and math result must match evidence.\n'
+          '2. If any error or unsupported claim exists, set is_accurate=false, list issues, '
+          'and write a concise plain-text corrected_reply (no ** markdown).\n'
+          '3. Otherwise set is_accurate=true.\n'
+          'Respond ONLY with JSON: {"is_accurate": boolean, "issues": [string], "corrected_reply": string}.';
+      final criticUserPrompt =
+          'USER_QUESTION:\n$userPrompt\n\n'
+          'TOOL_EVIDENCE:\n$boundedEvidence\n\n'
+          'LIVE_SHEET_SNAPSHOT:\n$snapshotStr\n\n'
+          'DRAFT_REPLY:\n$draftReply';
+
+      String rawJson = '';
+      if (useGroq) {
+        final groqBody = jsonEncode({
+          'model': _fastGroqCriticModel,
+          'messages': [
+            {'role': 'system', 'content': criticSystemPrompt},
+            {'role': 'user', 'content': criticUserPrompt},
+          ],
+          'response_format': {'type': 'json_object'},
+          'max_tokens': 512,
+        });
+        final res = await _postGroq(
+          groqBody,
+          timeoutSeconds: 8,
+          modelOverride: _fastGroqCriticModel,
+        );
+        if (res == null || res.statusCode != 200) {
+          return {
+            'reply': draftReply,
+            'isVerified': false,
+            'selfCorrected': false,
+          };
+        }
+        final data = jsonDecode(res.body);
+        rawJson = _stripThinkTags(
+          data['choices']?[0]?['message']?['content']?.toString() ?? '',
+        );
+      } else {
+        final criticBody = jsonEncode({
+          'system_instruction': {
+            'parts': [
+              {'text': criticSystemPrompt},
+            ],
+          },
+          'contents': [
+            {
+              'role': 'user',
+              'parts': [
+                {'text': criticUserPrompt},
+              ],
+            },
+          ],
+          'generationConfig': {
+            'thinkingConfig': {'thinkingLevel': 'LOW'},
+            'maxOutputTokens': 512,
+            'responseMimeType': 'application/json',
+            'responseSchema': {
+              'type': 'OBJECT',
+              'properties': {
+                'is_accurate': {'type': 'BOOLEAN'},
+                'issues': {
+                  'type': 'ARRAY',
+                  'items': {'type': 'STRING'},
+                },
+                'corrected_reply': {'type': 'STRING'},
+              },
+              'required': ['is_accurate'],
+            },
+          },
+        });
+
+        final res = await _postGemini(
+          criticBody,
+          timeoutSeconds: 8,
+          modelOverride: _fastLiteModel,
+        );
+        if (res == null || res.statusCode != 200) {
+          return {
+            'reply': draftReply,
+            'isVerified': false,
+            'selfCorrected': false,
+          };
+        }
+        final data = jsonDecode(res.body);
+        final parts = data['candidates']?[0]?['content']?['parts'] as List?;
+        rawJson = parts != null && parts.isNotEmpty
+            ? (parts[0]['text']?.toString() ?? '')
+            : '';
+      }
+      if (rawJson.trim().isEmpty) {
+        return {
+          'reply': draftReply,
+          'isVerified': false,
+          'selfCorrected': false,
+        };
+      }
+
+      final verdict = jsonDecode(rawJson) as Map<String, dynamic>;
+      final isAccurate = verdict['is_accurate'] == true;
+      final corrected = (verdict['corrected_reply'] ?? '').toString().trim();
+      final issues =
+          (verdict['issues'] as List?)
+              ?.map((e) => e.toString())
+              .where((e) => e.isNotEmpty)
+              .toList() ??
+          const <String>[];
+
+      if (!isAccurate && corrected.isNotEmpty) {
+        recordEpisode(
+          'self_correction',
+          'Self-corrected answer for "$userPrompt": ${issues.join('; ')}',
+        );
+        return {'reply': corrected, 'isVerified': true, 'selfCorrected': true};
+      }
+
+      return {
+        'reply': draftReply,
+        'isVerified': isAccurate,
+        'selfCorrected': false,
+      };
+    } catch (e) {
+      debugPrint('Metacognitive verification skipped: $e');
+      return {'reply': draftReply, 'isVerified': false, 'selfCorrected': false};
+    }
   }
 
   // -------------------------------------------------------------

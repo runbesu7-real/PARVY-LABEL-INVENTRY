@@ -236,6 +236,36 @@
         <div id="stockEmptyState" class="empty-state hidden">No cached stock rows found. Connect Google Sheets and click Sync Sheet.</div>
       </div>
     </section>
+
+    <!-- Cognitive Operations Agent (DuckDB + Sheets Reasoning & Self-Verification) -->
+    <section class="card" aria-labelledby="agentHeading">
+      <div class="card-header">
+        <div>
+          <h2 id="agentHeading" class="card-title">Ask Operations Agent</h2>
+          <p class="card-subtitle">Natural reasoning over Google Sheets &amp; DuckDB with cognitive memory and self-verification</p>
+        </div>
+        <button id="toggleMemoriesBtn" type="button" class="btn btn-sm">Cognitive Memory</button>
+      </div>
+
+      <div id="memoriesDrawer" class="memories-drawer hidden" aria-label="Agent Cognitive Memory">
+        <div id="memoriesContent" class="kpi-sub">Loading memory...</div>
+      </div>
+
+      <div id="agentChatLog" class="agent-chat-log" aria-live="polite">
+        <div class="empty-state">Ask any question or reasoning problem about your batches, stock levels, burn rates, or slips.</div>
+      </div>
+
+      <form id="agentChatForm" class="search-row" autocomplete="off">
+        <label for="agentChatInput" class="sr-only">Ask the operations agent a question</label>
+        <input
+          id="agentChatInput"
+          type="text"
+          class="search-input"
+          placeholder="Ask about stock, comparisons, batch history, or reasoning problems..."
+        />
+        <button id="agentSendBtn" type="submit" class="btn btn-primary">Ask Agent</button>
+      </form>
+    </section>
   </main>
 
   <script src="/static/app.js"></script>

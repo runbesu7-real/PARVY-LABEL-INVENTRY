@@ -1,8 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rda_app/services/ai_agent_service.dart';
 import 'package:rda_app/services/sai_skills.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   group('SaiSkills unit tests', () {
     test('searchCatalog finds products by family and volume', () {
       final res = SaiSkills.searchCatalog(query: 'FM 250');
@@ -70,6 +72,50 @@ void main() {
       expect(items[3]['readyToLog'], isFalse);
       expect(items[4]['productName'], 'TZ - 100 mL');
       expect(items[4]['readyToLog'], isTrue);
+    });
+
+    test('SaiSkills.openAiTools normalizes all tool declarations for Groq/OpenAI', () {
+      final groqTools = SaiSkills.openAiTools;
+      expect(groqTools.length, SaiSkills.toolDeclarations.length);
+      for (final tool in groqTools) {
+        expect(tool['type'], 'function');
+        final fn = tool['function'] as Map<String, dynamic>;
+        expect(fn['name'], isNotEmpty);
+        final params = fn['parameters'] as Map<String, dynamic>;
+        expect(params['type'], 'object');
+      }
+      final batchTool = groqTools.firstWhere(
+        (t) => (t['function'] as Map<String, dynamic>)['name'] == 'prepare_batch_deductions',
+      );
+      final batchParams = (batchTool['function'] as Map<String, dynamic>)['parameters'] as Map<String, dynamic>;
+      final itemsSchema = (batchParams['properties'] as Map<String, dynamic>)['items'] as Map<String, dynamic>;
+      expect(itemsSchema['type'], 'array');
+      final itemProps = (itemsSchema['items'] as Map<String, dynamic>)['properties'] as Map<String, dynamic>;
+      expect((itemProps['quantity'] as Map<String, dynamic>)['type'], 'integer');
+    });
+
+    test('AiAgentService supports switching between Gemini and Groq providers with automatic models', () async {
+      SharedPreferences.setMockInitialValues({});
+      final agent = AiAgentService();
+      await agent.init();
+
+      await agent.saveProviderSettings(
+        provider: AiAgentService.providerGroq,
+        geminiApiKey: 'AIza_test_123',
+        groqApiKey: 'gsk_test_123',
+      );
+      expect(agent.isGroqActive, isTrue);
+      expect(agent.activeProviderLabel, 'Groq');
+      expect(agent.activeModel, 'openai/gpt-oss-120b');
+      expect(agent.hasGeminiKey, isTrue);
+      expect(agent.hasGroqKey, isTrue);
+      expect(agent.hasApiKey, isTrue);
+
+      await agent.saveProvider(AiAgentService.providerGemini);
+      expect(agent.isGroqActive, isFalse);
+      expect(agent.activeProviderLabel, 'Gemini');
+      expect(agent.activeModel, 'gemini-4-argon');
+      expect(agent.hasApiKey, isTrue);
     });
   });
 }

@@ -1,6 +1,7 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'screens/record_deduction_screen.dart';
 import 'screens/deduction_history_screen.dart';
 import 'screens/ai_chat_screen.dart';
@@ -8,6 +9,7 @@ import 'screens/stock_catalog_screen.dart';
 import 'screens/settings_screen.dart';
 import 'services/google_sheets_service.dart';
 import 'services/ai_agent_service.dart';
+import 'widgets/ai_provider_options.dart';
 import 'widgets/telegram_widgets.dart';
 import 'widgets/quantix_ui.dart';
 import 'theme/app_theme.dart';
@@ -25,6 +27,7 @@ ThemeMode _parseThemeMode(String mode) {
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  LiquidGlassController.instance.init();
   AiAgentService().init();
 
   // Fail-safe error presentation to prevent black screen in release builds
@@ -120,7 +123,7 @@ class MainNavigationShell extends StatefulWidget {
 }
 
 class _MainNavigationShellState extends State<MainNavigationShell>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   int _currentIndex = 0;
   String? _preselectedProduct;
   bool _sidebarCollapsed = false;
@@ -129,6 +132,11 @@ class _MainNavigationShellState extends State<MainNavigationShell>
   bool _isLoading = true;
   bool _startupWarningShown = false;
   bool _bannerDismissed = false;
+
+  final List<double> _tabScrollOffsets = List<double>.filled(5, 0.0);
+  final ValueNotifier<double> _headerFrostNotifier = ValueNotifier<double>(0.0);
+  late final AnimationController _headerFrostController;
+  Animation<double>? _headerFrostAnim;
 
   late final AnimationController _splashController;
   late final Animation<double> _scaleAnimation;
@@ -140,7 +148,6 @@ class _MainNavigationShellState extends State<MainNavigationShell>
       section: 'Overview',
       shortLabel: 'Deduct',
       title: 'Deduct Stock',
-      subtitle: 'Fast batch entry',
       iconKind: QuantixIconKind.deduct,
     ),
     _NavTabMeta(
@@ -148,7 +155,6 @@ class _MainNavigationShellState extends State<MainNavigationShell>
       section: 'Overview',
       shortLabel: 'Log',
       title: 'History Log',
-      subtitle: 'Synced ledger',
       iconKind: QuantixIconKind.ledger,
     ),
     _NavTabMeta(
@@ -156,7 +162,6 @@ class _MainNavigationShellState extends State<MainNavigationShell>
       section: 'Intelligence',
       shortLabel: 'AI Agent',
       title: 'Sai AI Assistant',
-      subtitle: 'Neural inventory co-pilot',
       iconKind: QuantixIconKind.spark,
       badgeText: 'AI',
     ),
@@ -165,7 +170,6 @@ class _MainNavigationShellState extends State<MainNavigationShell>
       section: 'Inventory',
       shortLabel: 'SKUs',
       title: 'SKU Catalog',
-      subtitle: '101 active SKUs',
       iconKind: QuantixIconKind.catalog,
     ),
     _NavTabMeta(
@@ -173,7 +177,6 @@ class _MainNavigationShellState extends State<MainNavigationShell>
       section: 'System',
       shortLabel: 'Sync',
       title: 'Settings',
-      subtitle: 'Sync & appearance',
       iconKind: QuantixIconKind.sync,
     ),
   ];
@@ -182,6 +185,16 @@ class _MainNavigationShellState extends State<MainNavigationShell>
   void initState() {
     super.initState();
     _pageController = PageController(initialPage: _currentIndex);
+
+    _headerFrostController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 240),
+    )..addListener(() {
+        final anim = _headerFrostAnim;
+        if (anim != null) {
+          _headerFrostNotifier.value = anim.value;
+        }
+      });
 
     _splashController = AnimationController(
       vsync: this,
@@ -243,18 +256,75 @@ class _MainNavigationShellState extends State<MainNavigationShell>
   void dispose() {
     GoogleSheetsService().connectionNotifier.removeListener(_onConnectionChanged);
     _pageController.dispose();
+    _headerFrostController.dispose();
+    _headerFrostNotifier.dispose();
     _splashController.dispose();
     super.dispose();
   }
 
+  void _handleTabScrollMetrics(int tabIndex, ScrollMetrics metrics) {
+    if (metrics.axis != Axis.vertical) return;
+    final clampedPx = metrics.pixels.clamp(0.0, 64.0);
+    if ((_tabScrollOffsets[tabIndex] - clampedPx).abs() < 0.25) return;
+    _tabScrollOffsets[tabIndex] = clampedPx;
+    if (tabIndex != _currentIndex) return;
+
+    if (_headerFrostController.isAnimating) {
+      _headerFrostController.stop();
+    }
+    final nextProgress = (clampedPx / 44.0).clamp(0.0, 1.0);
+    if ((_headerFrostNotifier.value - nextProgress).abs() >= 0.005 ||
+        nextProgress == 0.0 ||
+        nextProgress == 1.0) {
+      _headerFrostNotifier.value = nextProgress;
+    }
+  }
+
+  void _syncHeaderFrostForTab(int index, {bool reduceMotion = false}) {
+    final target = (_tabScrollOffsets[index] / 44.0).clamp(0.0, 1.0);
+    if (reduceMotion || (_headerFrostNotifier.value - target).abs() < 0.01) {
+      _headerFrostController.stop();
+      _headerFrostNotifier.value = target;
+      return;
+    }
+    _headerFrostAnim = Tween<double>(
+      begin: _headerFrostNotifier.value,
+      end: target,
+    ).animate(
+      CurvedAnimation(
+        parent: _headerFrostController,
+        curve: Curves.easeOutCubic,
+      ),
+    );
+    _headerFrostController.forward(from: 0.0);
+  }
+
+  Widget _wrapTabScrollTracker(int tabIndex, Widget child) {
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        _handleTabScrollMetrics(tabIndex, notification.metrics);
+        return false;
+      },
+      child: NotificationListener<ScrollMetricsNotification>(
+        onNotification: (notification) {
+          _handleTabScrollMetrics(tabIndex, notification.metrics);
+          return false;
+        },
+        child: child,
+      ),
+    );
+  }
+
   void _navigateToTab(int index, {String? preselectedProduct}) {
     HapticFeedback.selectionClick();
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     setState(() {
       _currentIndex = index;
       if (preselectedProduct != null) {
         _preselectedProduct = preselectedProduct;
       }
     });
+    _syncHeaderFrostForTab(index, reduceMotion: reduceMotion);
     if (_pageController.hasClients) {
       _pageController.animateToPage(
         index,
@@ -396,33 +466,63 @@ class _MainNavigationShellState extends State<MainNavigationShell>
       );
     }
 
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final isWideLayout = screenWidth >= 960;
+    final showFloatingNav = !isWideLayout && media.viewInsets.bottom == 0;
+    final bottomInsetPad = media.padding.bottom > 4 ? media.padding.bottom : 8.0;
+    final topOverlayHeight = media.padding.top + 52.0;
+    final navOverlayHeight = showFloatingNav ? (76.0 + bottomInsetPad) : 0.0;
+
     final screens = [
-      RecordDeductionScreen(
-        key: ValueKey(_preselectedProduct ?? 'default_record'),
-        initialProduct: _preselectedProduct,
-        onNavigateToTab: _navigateToTab,
+      _wrapTabScrollTracker(
+        0,
+        RecordDeductionScreen(
+          key: ValueKey(_preselectedProduct ?? 'default_record'),
+          initialProduct: _preselectedProduct,
+          topOverlayInset: topOverlayHeight,
+          bottomOverlayInset: navOverlayHeight,
+          onNavigateToTab: _navigateToTab,
+        ),
       ),
-      DeductionHistoryScreen(
-        onAddDeductionPressed: () => _navigateToTab(0),
+      _wrapTabScrollTracker(
+        1,
+        DeductionHistoryScreen(
+          topOverlayInset: topOverlayHeight,
+          bottomOverlayInset: navOverlayHeight,
+          onAddDeductionPressed: () => _navigateToTab(0),
+        ),
       ),
-      AiChatScreen(
-        isEmbedded: true,
-        onNavigateToTab: _navigateToTab,
+      _wrapTabScrollTracker(
+        2,
+        AiChatScreen(
+          isEmbedded: true,
+          isActive: _currentIndex == 2,
+          topOverlayInset: topOverlayHeight,
+          bottomOverlayInset: navOverlayHeight,
+          onNavigateToTab: _navigateToTab,
+        ),
       ),
-      StockCatalogScreen(
-        onSelectProductForDeduction: (productName) {
-          _navigateToTab(0, preselectedProduct: productName);
-        },
+      _wrapTabScrollTracker(
+        3,
+        StockCatalogScreen(
+          topOverlayInset: topOverlayHeight,
+          bottomOverlayInset: navOverlayHeight,
+          onSelectProductForDeduction: (productName) {
+            _navigateToTab(0, preselectedProduct: productName);
+          },
+        ),
       ),
-      SettingsScreen(
-        onSettingsUpdated: () => setState(() {}),
-        onNavigateToTab: _navigateToTab,
+      _wrapTabScrollTracker(
+        4,
+        SettingsScreen(
+          topOverlayInset: topOverlayHeight,
+          bottomOverlayInset: navOverlayHeight,
+          onSettingsUpdated: () => setState(() {}),
+          onNavigateToTab: _navigateToTab,
+        ),
       ),
     ];
-
-    final hasScript = GoogleSheetsService().hasScriptUrl;
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final isWideLayout = screenWidth >= 960;
 
     return Scaffold(
       backgroundColor: AppColors.canvas(isDark),
@@ -430,28 +530,82 @@ class _MainNavigationShellState extends State<MainNavigationShell>
         children: [
           if (isWideLayout) _buildQuantixSidebar(context, isDark),
           Expanded(
-            child: Column(
-              children: [
-                _buildTopBar(context, isDark, hasScript, isWideLayout: isWideLayout),
-                _buildSheetWarningBanner(isDark),
-                Expanded(
-                  child: PageView(
-                    controller: _pageController,
-                    physics: const BouncingScrollPhysics(),
-                    onPageChanged: (index) {
-                      setState(() {
-                        _currentIndex = index;
-                        if (index != 0) {
-                          _preselectedProduct = null;
-                        }
-                      });
-                    },
-                    children: screens,
+            child: QuantixAmbientBackground(
+              isDark: isDark,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: PageView(
+                      controller: _pageController,
+                      physics: const BouncingScrollPhysics(),
+                      onPageChanged: (index) {
+                        setState(() {
+                          _currentIndex = index;
+                          if (index != 0) {
+                            _preselectedProduct = null;
+                          }
+                        });
+                        _syncHeaderFrostForTab(
+                          index,
+                          reduceMotion: reduceMotion,
+                        );
+                      },
+                      children: screens,
+                    ),
                   ),
-                ),
-                if (!isWideLayout && MediaQuery.of(context).viewInsets.bottom == 0)
-                  _buildBottomNav(context, isDark),
-              ],
+
+                  // Subtle lip scrim at extreme bottom edge so scrolling colors refract vibrantly
+                  if (showFloatingNav)
+                    Positioned(
+                      bottom: 0,
+                      left: 0,
+                      right: 0,
+                      height: bottomInsetPad + 18,
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.bottomCenter,
+                              end: Alignment.topCenter,
+                              colors: [
+                                AppColors.canvas(isDark).withValues(alpha: 0.36),
+                                AppColors.canvas(isDark).withValues(alpha: 0.0),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+
+                  // Scroll-reactive Curved Frosted Glass Header Canopy + Controls
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: _buildScrollReactiveTopHeader(
+                      context,
+                      isDark,
+                      isWideLayout: isWideLayout,
+                      topPadding: media.padding.top,
+                    ),
+                  ),
+
+                  Positioned(
+                    top: topOverlayHeight,
+                    left: 0,
+                    right: 0,
+                    child: _buildSheetWarningBanner(isDark),
+                  ),
+
+                  if (showFloatingNav)
+                    Positioned(
+                      left: 14,
+                      right: 14,
+                      bottom: bottomInsetPad,
+                      child: _buildBottomNav(context, isDark),
+                    ),
+                ],
+              ),
             ),
           ),
         ],
@@ -548,14 +702,14 @@ class _MainNavigationShellState extends State<MainNavigationShell>
                         HapticFeedback.selectionClick();
                         setState(() => _sidebarCollapsed = !_sidebarCollapsed);
                       },
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(999),
                       child: Container(
                         width: 34,
                         height: 34,
                         decoration: BoxDecoration(
-                          color: AppColors.surfaceNested(isDark),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: AppColors.border(isDark)),
+                          color: AppColors.glassControlFill(isDark),
+                          shape: BoxShape.circle,
+                          border: Border.all(color: AppColors.glassRimSoft(isDark)),
                         ),
                         child: Icon(
                           _sidebarCollapsed
@@ -621,16 +775,16 @@ class _MainNavigationShellState extends State<MainNavigationShell>
                           : Icons.light_mode_rounded);
                   return InkWell(
                     onTap: _cycleThemeMode,
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(999),
                     child: Container(
                       padding: EdgeInsets.symmetric(
                         horizontal: _sidebarCollapsed ? 0 : 12,
                         vertical: 10,
                       ),
                       decoration: BoxDecoration(
-                        color: AppColors.surfaceNested(isDark),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.border(isDark)),
+                        color: AppColors.glassControlFill(isDark),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: AppColors.glassRimSoft(isDark)),
                       ),
                       child: Row(
                         mainAxisAlignment: _sidebarCollapsed
@@ -817,305 +971,505 @@ class _MainNavigationShellState extends State<MainNavigationShell>
     return widgets;
   }
 
-  Widget _buildBrandEmblem(bool isDark, {double size = 32}) {
+  Widget _buildBrandEmblem(bool isDark, {double size = 34}) {
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(9),
-        color: AppColors.surfaceNested(isDark),
+        shape: BoxShape.circle,
+        color: AppColors.glassControlFill(isDark),
         border: Border.all(
-          color: AppColors.borderHighlight(isDark),
-          width: 1.0,
+          color: AppColors.glassRim(isDark),
+          width: 1.1,
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.06),
-            blurRadius: 6,
+            color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
+            blurRadius: 8,
             offset: const Offset(0, 2),
           ),
         ],
       ),
-      clipBehavior: Clip.antiAlias,
-      child: Image.asset(
-        'assets/images/parvy_logo.png',
-        fit: BoxFit.cover,
-        errorBuilder: (context, error, stackTrace) => Center(
-          child: QuantixVectorIcon(
-            kind: QuantixIconKind.catalog,
-            size: size * 0.56,
-            color: AppColors.primary(isDark),
+      child: ClipOval(
+        child: Image.asset(
+          'assets/images/parvy_logo.png',
+          fit: BoxFit.cover,
+          errorBuilder: (context, error, stackTrace) => Center(
+            child: QuantixVectorIcon(
+              kind: QuantixIconKind.catalog,
+              size: size * 0.54,
+              color: AppColors.primary(isDark),
+            ),
           ),
         ),
       ),
     );
   }
 
-  /// Quantix Breadcrumb Top Bar (Edge-to-edge, 58px content height)
-  Widget _buildTopBar(
-    BuildContext context,
-    bool isDark,
-    bool hasScript, {
-    required bool isWideLayout,
-  }) {
-    final topPadding = MediaQuery.of(context).padding.top;
-    final pendingCount = GoogleSheetsService().pendingSyncCount;
-    final currentTab = _tabs[_currentIndex];
-
+  Widget _buildAiSparkOrb(bool isDark, {double size = 26}) {
     return Container(
-      width: double.infinity,
-      padding: EdgeInsets.only(top: topPadding, left: 16, right: 12),
-      height: topPadding + 58,
+      width: size,
+      height: size,
       decoration: BoxDecoration(
-        color: AppColors.surface(isDark),
-        border: Border(
-          bottom: BorderSide(
-            color: AppColors.border(isDark),
-            width: 1.0,
+        shape: BoxShape.circle,
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color(0xFF9C84FF),
+            Color(0xFF6B4BFF),
+            Color(0xFF4F38E2),
+          ],
+        ),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: isDark ? 0.36 : 0.72),
+          width: 1.0,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.primary(isDark).withValues(alpha: 0.35),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
           ),
+        ],
+      ),
+      child: Center(
+        child: QuantixVectorIcon(
+          kind: QuantixIconKind.spark,
+          size: size * 0.56,
+          color: Colors.white,
+          filled: false,
         ),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          if (!isWideLayout) ...[
-            _buildBrandEmblem(isDark, size: 32),
-            const SizedBox(width: 10),
-          ],
-          // Breadcrumb / Active Page Header
-          Expanded(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 220),
-              transitionBuilder: (child, animation) {
-                return FadeTransition(
-                  opacity: animation,
-                  child: SlideTransition(
-                    position: Tween<Offset>(
-                      begin: const Offset(0, 0.12),
-                      end: Offset.zero,
-                    ).animate(
-                      CurvedAnimation(
-                        parent: animation,
-                        curve: Curves.easeOutCubic,
-                      ),
-                    ),
-                    child: child,
-                  ),
-                );
-              },
-              child: Align(
-                key: ValueKey<int>(_currentIndex),
-                alignment: Alignment.centerLeft,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (isWideLayout) ...[
-                          QuantixVectorIcon(
-                            kind: currentTab.iconKind,
-                            size: 14,
-                            color: AppColors.textTertiary(isDark),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            '${currentTab.section}  /  ',
-                            style: AppTypography.label(
-                              isDark,
-                              size: 12.5,
-                              weight: FontWeight.w500,
-                              color: AppColors.textTertiary(isDark),
-                            ),
-                          ),
-                        ],
-                        Flexible(
-                          child: Text(
-                            currentTab.title,
-                            style: AppTypography.heading(
-                              isDark,
-                              size: 14.5,
-                              weight: FontWeight.w700,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+    );
+  }
+
+  /// Full-width curved-bottom frosted Liquid Glass header canopy that blooms
+  /// smoothly as page content scrolls beneath it (inspired by iOS/Spotify frost scroll).
+  Widget _buildScrollReactiveTopHeader(
+    BuildContext context,
+    bool isDark, {
+    required bool isWideLayout,
+    required double topPadding,
+  }) {
+    final canopyHeight = topPadding + 54.0;
+    const bottomRadius = BorderRadius.vertical(bottom: Radius.circular(28));
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+
+    return ValueListenableBuilder<double>(
+      valueListenable: _headerFrostNotifier,
+      builder: (context, rawProgress, _) {
+        final p = Curves.easeOutCubic.transform(rawProgress.clamp(0.0, 1.0));
+        final blurSigma = 22.0 * p;
+        final slideY = reduceMotion ? 0.0 : -14.0 * (1.0 - p);
+
+        final canopySurface = DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: bottomRadius,
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: isDark
+                  ? [
+                      const Color(0xFF121628).withValues(alpha: 0.78 * p),
+                      const Color(0xFF181D34).withValues(alpha: 0.62 * p),
+                      const Color(0xFF121628).withValues(alpha: 0.46 * p),
+                    ]
+                  : [
+                      Colors.white.withValues(alpha: 0.88 * p),
+                      const Color(0xFFF3F6FF).withValues(alpha: 0.74 * p),
+                      Colors.white.withValues(alpha: 0.62 * p),
+                    ],
+            ),
+          ),
+          child: Stack(
+            children: [
+              // Subtle curved bottom specular rim highlighted as header locks over scrolled items
+              Positioned(
+                left: -1,
+                right: -1,
+                top: -2,
+                bottom: 0,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: bottomRadius,
+                      border: Border.all(
+                        color: Colors.white.withValues(
+                          alpha: (isDark ? 0.22 : 0.92) * p,
                         ),
-                      ],
-                    ),
-                    Text(
-                      currentTab.subtitle,
-                      style: AppTypography.label(
-                        isDark,
-                        size: 10.5,
-                        weight: FontWeight.w500,
-                        color: AppColors.textTertiary(isDark),
+                        width: 1.0,
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+
+        return SizedBox(
+          height: canopyHeight,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              // Subtle status bar scrim when unscrolled
+              if (p < 0.98)
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: topPadding + 24,
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            AppColors.canvas(isDark).withValues(
+                              alpha: 0.34 * (1.0 - p),
+                            ),
+                            AppColors.canvas(isDark).withValues(alpha: 0.0),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+              // Frosted Liquid Glass Canopy blooming with scroll
+              if (p > 0.01)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: Transform.translate(
+                      offset: Offset(0, slideY),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: bottomRadius,
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(
+                                alpha: (isDark ? 0.34 : 0.08) * p,
+                              ),
+                              blurRadius: 24 * p,
+                              offset: Offset(0, 8 * p),
+                            ),
+                          ],
+                        ),
+                        child: ClipRRect(
+                          borderRadius: bottomRadius,
+                          child: blurSigma > 0.3
+                              ? BackdropFilter(
+                                  filter: ui.ImageFilter.blur(
+                                    sigmaX: blurSigma,
+                                    sigmaY: blurSigma,
+                                  ),
+                                  child: canopySurface,
+                                )
+                              : canopySurface,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+              // Foreground header controls aligned over the canopy
+              Positioned(
+                top: topPadding + (ui.lerpDouble(6.0, 5.0, p) ?? 6.0),
+                left: 12,
+                right: 12,
+                child: _buildTopBar(
+                  context,
+                  isDark,
+                  isWideLayout: isWideLayout,
+                  scrollFrostProgress: p,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  /// Split Floating Liquid Glass Header Pills that dissolve smoothly into the canopy
+  Widget _buildTopBar(
+    BuildContext context,
+    bool isDark, {
+    required bool isWideLayout,
+    double scrollFrostProgress = 0.0,
+  }) {
+    final pendingCount = GoogleSheetsService().pendingSyncCount;
+    final currentTab = _tabs[_currentIndex];
+    final isChatTab = _currentIndex == 2;
+    final headerTitle = isChatTab && !isWideLayout ? 'Sai AI' : currentTab.title;
+    final pillOpacity = (1.0 - scrollFrostProgress * 1.15).clamp(0.0, 1.0);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final leftPad = isWideLayout
+        ? (ui.lerpDouble(14, 6, scrollFrostProgress) ?? 14)
+        : (ui.lerpDouble(4, 2, scrollFrostProgress) ?? 4);
+
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Flexible(
+          child: Stack(
+            alignment: Alignment.centerLeft,
+            children: [
+              if (pillOpacity > 0.01)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: Opacity(
+                      opacity: pillOpacity,
+                      child: QuantixGlassContainer(
+                        borderRadius: 999,
+                        padding: EdgeInsets.zero,
+                        child: const SizedBox.expand(),
+                      ),
+                    ),
+                  ),
+                ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(leftPad, 4, 12, 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    if (!isWideLayout) ...[
+                      isChatTab
+                          ? _buildAiSparkOrb(isDark, size: 26)
+                          : _buildBrandEmblem(isDark, size: 26),
+                      const SizedBox(width: 8),
+                    ],
+                    Flexible(
+                      child: AnimatedSwitcher(
+                        duration: reduceMotion
+                            ? Duration.zero
+                            : const Duration(milliseconds: 220),
+                        transitionBuilder: (child, animation) => FadeTransition(
+                          opacity: animation,
+                          child: reduceMotion
+                              ? child
+                              : SlideTransition(
+                                  position: Tween<Offset>(
+                                    begin: const Offset(0.0, 0.14),
+                                    end: Offset.zero,
+                                  ).animate(
+                                    CurvedAnimation(
+                                      parent: animation,
+                                      curve: Curves.easeOutCubic,
+                                    ),
+                                  ),
+                                  child: child,
+                                ),
+                        ),
+                        child: Row(
+                          key: ValueKey<int>(_currentIndex),
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (isWideLayout) ...[
+                              QuantixVectorIcon(
+                                kind: currentTab.iconKind,
+                                size: 14,
+                                color: AppColors.textTertiary(isDark),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '${currentTab.section} / ',
+                                style: AppTypography.label(
+                                  isDark,
+                                  size: 12,
+                                  weight: FontWeight.w500,
+                                  color: AppColors.textTertiary(isDark),
+                                ),
+                              ),
+                            ],
+                            Flexible(
+                              child: Text(
+                                headerTitle,
+                                style: AppTypography.heading(
+                                  isDark,
+                                  size: 13.5,
+                                  weight: FontWeight.w700,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ],
                 ),
               ),
-            ),
+            ],
           ),
+        ),
+        const SizedBox(width: 8),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ValueListenableBuilder<SheetConnectionState>(
+              valueListenable: GoogleSheetsService().connectionNotifier,
+              builder: (context, connState, _) {
+                final isUnsynced = pendingCount > 0;
+                final isConnected =
+                    connState.status == SheetConnectionStatus.connected;
+                final isChecking =
+                    connState.status == SheetConnectionStatus.checking;
 
-          // Live Sheets Status Pill
-          ValueListenableBuilder<SheetConnectionState>(
-            valueListenable: GoogleSheetsService().connectionNotifier,
-            builder: (context, connState, _) {
-              final isUnsynced = pendingCount > 0;
-              final isConnected =
-                  connState.status == SheetConnectionStatus.connected;
-              final isChecking =
-                  connState.status == SheetConnectionStatus.checking;
+                final String statusText;
+                final Color dotColor;
+                final Color textTone;
+                final String tooltipMsg;
 
-              final String statusText;
-              final Color dotColor;
-              final Color bgColor;
-              final Color borderColor;
-              final String tooltipMsg;
-
-              if (isUnsynced) {
-                statusText = '$pendingCount';
-                dotColor = AppColors.warningTone(isDark);
-                bgColor = AppColors.warningSoft(isDark);
-                borderColor =
-                    AppColors.warningTone(isDark).withValues(alpha: 0.35);
-                tooltipMsg = '$pendingCount offline deductions waiting to sync';
-              } else if (isConnected) {
-                statusText = 'Live';
-                dotColor = AppColors.successTone(isDark);
-                bgColor = AppColors.successSoft(isDark);
-                borderColor =
-                    AppColors.successTone(isDark).withValues(alpha: 0.35);
-                tooltipMsg = 'Connected to Google Sheets';
-              } else if (isChecking) {
-                statusText = 'Checking';
-                dotColor = AppColors.infoTone(isDark);
-                bgColor = AppColors.infoSoft(isDark);
-                borderColor =
-                    AppColors.infoTone(isDark).withValues(alpha: 0.35);
-                tooltipMsg = 'Checking Google Sheet connection...';
-              } else {
-                statusText = 'Offline';
-                dotColor = AppColors.errorTone(isDark);
-                bgColor = AppColors.errorSoft(isDark);
-                borderColor =
-                    AppColors.errorTone(isDark).withValues(alpha: 0.35);
-                tooltipMsg = connState.message;
-              }
-
-              return Tooltip(
-                message: tooltipMsg,
-                child: InkWell(
-                  onTap: () => _navigateToTab(4),
-                  borderRadius: BorderRadius.circular(999),
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 34),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: bgColor,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: borderColor),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        QuantixLiveDot(
-                          color: dotColor,
-                          size: 6,
-                          pulse: isConnected || isUnsynced || isChecking,
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          statusText,
-                          style: AppTypography.label(
-                            isDark,
-                            size: 11,
-                            weight: FontWeight.w700,
-                            color: dotColor,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-
-          // AI Agent Quick Options Menu in Top Bar
-          if (_currentIndex == 2) ...[
-            const SizedBox(width: 2),
-            PopupMenuButton<String>(
-              icon: Icon(
-                Icons.more_vert_rounded,
-                size: 20,
-                color: AppColors.textSecondary(isDark),
-              ),
-              tooltip: 'Agent Options',
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-                side: BorderSide(color: AppColors.border(isDark)),
-              ),
-              color: AppColors.surface(isDark),
-              onSelected: (value) {
-                HapticFeedback.selectionClick();
-                if (value == 'key') {
-                  _showApiKeyDialog(context, isDark);
-                } else if (value == 'clear') {
-                  AiAgentService().clearHistory();
-                  setState(() {});
-                  TelegramToast.show(
-                    context,
-                    message: 'Chat history cleared',
-                    isSuccess: true,
-                  );
+                if (isUnsynced) {
+                  statusText = '$pendingCount';
+                  dotColor = AppColors.warningTone(isDark);
+                  textTone = isDark ? dotColor : const Color(0xFFB45309);
+                  tooltipMsg =
+                      '$pendingCount offline deductions waiting to sync';
+                } else if (isConnected) {
+                  statusText = 'Live';
+                  dotColor = AppColors.successTone(isDark);
+                  textTone = isDark ? dotColor : const Color(0xFF047857);
+                  tooltipMsg = 'Connected to Google Sheets';
+                } else if (isChecking) {
+                  statusText = 'Syncing';
+                  dotColor = AppColors.infoTone(isDark);
+                  textTone = isDark ? dotColor : const Color(0xFF1D4ED8);
+                  tooltipMsg = 'Checking Google Sheet connection...';
+                } else {
+                  statusText = 'Offline';
+                  dotColor = AppColors.errorTone(isDark);
+                  textTone = isDark ? dotColor : const Color(0xFFB91C1C);
+                  tooltipMsg = connState.message;
                 }
+
+                return QuantixGlassContainer(
+                  borderRadius: 999,
+                  rimColor: dotColor.withValues(alpha: isDark ? 0.36 : 0.42),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  child: Tooltip(
+                    message: tooltipMsg,
+                    child: InkWell(
+                      onTap: () => _navigateToTab(4),
+                      borderRadius: BorderRadius.circular(999),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 2,
+                          vertical: 4,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            QuantixLiveDot(
+                              color: dotColor,
+                              size: 5.5,
+                              pulse: isConnected || isUnsynced || isChecking,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              statusText,
+                              style: AppTypography.label(
+                                isDark,
+                                size: 10.5,
+                                weight: FontWeight.w700,
+                                color: textTone,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                );
               },
-              itemBuilder: (ctx) => [
-                PopupMenuItem(
-                  value: 'clear',
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.delete_outline_rounded,
-                        size: 16,
-                        color: AppColors.textPrimary(isDark),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        'Clear Thread',
-                        style: AppTypography.body(isDark, size: 12.5),
-                      ),
-                    ],
-                  ),
-                ),
-                PopupMenuItem(
-                  value: 'key',
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.key_rounded,
-                        size: 16,
-                        color: AppColors.primary(isDark),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        'AI Key',
-                        style: AppTypography.body(isDark, size: 12.5),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
             ),
+            if (isChatTab) ...[
+              const SizedBox(width: 6),
+              QuantixGlassContainer(
+                borderRadius: 999,
+                padding: EdgeInsets.zero,
+                child: PopupMenuButton<String>(
+                  icon: Icon(
+                    Icons.more_vert_rounded,
+                    size: 17,
+                    color: AppColors.textPrimary(isDark),
+                  ),
+                  padding: const EdgeInsets.all(6),
+                  constraints: const BoxConstraints(
+                    minWidth: 34,
+                    minHeight: 34,
+                  ),
+                  tooltip: 'Agent Options',
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(20),
+                    side: BorderSide(color: AppColors.glassRimSoft(isDark)),
+                  ),
+                  color: AppColors.surface(isDark),
+                  onSelected: (value) {
+                    HapticFeedback.selectionClick();
+                    if (value == 'key') {
+                      _showApiKeyDialog(context, isDark);
+                    } else if (value == 'clear') {
+                      AiAgentService().clearHistory();
+                      setState(() {});
+                      TelegramToast.show(
+                        context,
+                        message: 'Chat history cleared',
+                        isSuccess: true,
+                      );
+                    }
+                  },
+                  itemBuilder: (ctx) => [
+                    PopupMenuItem(
+                      value: 'clear',
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.delete_outline_rounded,
+                            size: 16,
+                            color: AppColors.textPrimary(isDark),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Clear Thread',
+                            style: AppTypography.body(isDark, size: 12.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'key',
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.tune_rounded,
+                            size: 16,
+                            color: AppColors.primary(isDark),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            'AI Provider & Key',
+                            style: AppTypography.body(isDark, size: 12.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -1135,77 +1489,79 @@ class _MainNavigationShellState extends State<MainNavigationShell>
             ? AppColors.warningSoft(isDark)
             : AppColors.errorSoft(isDark);
 
-        return Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          decoration: BoxDecoration(
-            color: bg,
-            border: Border(
-              bottom: BorderSide(
-                color: accent.withValues(alpha: 0.32),
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              color: bg.withValues(alpha: isDark ? 0.85 : 0.92),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: accent.withValues(alpha: 0.35),
                 width: 1.0,
               ),
             ),
-          ),
-          child: Row(
-            children: [
-              Icon(Icons.warning_amber_rounded, size: 18, color: accent),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  isNotConfigured
-                      ? 'Not connected to Google Sheet — deductions save locally only.'
-                      : 'Google Sheet disconnected: ${connState.message}',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTypography.label(
-                    isDark,
-                    size: 11.5,
-                    weight: FontWeight.w600,
-                    color: AppColors.textPrimary(isDark),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              InkWell(
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  _navigateToTab(4);
-                },
-                borderRadius: BorderRadius.circular(8),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: accent.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: accent.withValues(alpha: 0.4)),
-                  ),
+            child: Row(
+              children: [
+                Icon(Icons.warning_amber_rounded, size: 18, color: accent),
+                const SizedBox(width: 8),
+                Expanded(
                   child: Text(
-                    isNotConfigured ? 'Connect' : 'Settings',
+                    isNotConfigured
+                        ? 'Not connected to Google Sheet — deductions save locally only.'
+                        : 'Google Sheet disconnected: ${connState.message}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
                     style: AppTypography.label(
                       isDark,
-                      size: 11,
-                      weight: FontWeight.w700,
-                      color: accent,
+                      size: 11.5,
+                      weight: FontWeight.w600,
+                      color: AppColors.textPrimary(isDark),
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 4),
-              InkWell(
-                onTap: () => setState(() => _bannerDismissed = true),
-                borderRadius: BorderRadius.circular(8),
-                child: Padding(
-                  padding: const EdgeInsets.all(4),
-                  child: Icon(
-                    Icons.close_rounded,
-                    size: 16,
-                    color: AppColors.textSecondary(isDark),
+                const SizedBox(width: 8),
+                InkWell(
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    _navigateToTab(4);
+                  },
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: accent.withValues(alpha: 0.4)),
+                    ),
+                    child: Text(
+                      isNotConfigured ? 'Connect' : 'Settings',
+                      style: AppTypography.label(
+                        isDark,
+                        size: 11,
+                        weight: FontWeight.w700,
+                        color: accent,
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ],
+                const SizedBox(width: 4),
+                InkWell(
+                  onTap: () => setState(() => _bannerDismissed = true),
+                  borderRadius: BorderRadius.circular(999),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 16,
+                      color: AppColors.textSecondary(isDark),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -1213,200 +1569,172 @@ class _MainNavigationShellState extends State<MainNavigationShell>
   }
 
   void _showApiKeyDialog(BuildContext context, bool isDark) {
-    final aiService = AiAgentService();
-    final keyController = TextEditingController(text: aiService.apiKey);
-
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.surface(isDark),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-          side: BorderSide(color: AppColors.border(isDark)),
-        ),
-        title: Row(
-          children: [
-            Icon(Icons.key_rounded, size: 20, color: AppColors.primary(isDark)),
-            const SizedBox(width: 8),
-            Text(
-              'AI Key',
-              style: AppTypography.heading(isDark, size: 16),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Enter your AI Studio key for vision slip scanning and intelligent tool execution:',
-              style: AppTypography.body(
-                isDark,
-                size: 12.5,
-                color: AppColors.textSecondary(isDark),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: keyController,
-              obscureText: true,
-              style: AppTypography.mono(isDark, size: 12),
-              decoration: InputDecoration(
-                hintText: 'AQ.Ab8RN6...',
-                hintStyle: AppTypography.label(isDark, size: 12),
-                filled: true,
-                fillColor: AppColors.surfaceNested(isDark),
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(color: AppColors.border(isDark)),
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: QuantixGlassContainer(
+            borderRadius: 28,
+            enableElasticity: false,
+            padding: EdgeInsets.zero,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.tune_rounded, size: 20, color: AppColors.primary(isDark)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'AI Provider & Key',
+                        style: AppTypography.heading(isDark, size: 16),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Close',
+                      icon: Icon(
+                        Icons.close_rounded,
+                        size: 20,
+                        color: AppColors.textSecondary(isDark),
+                      ),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
                 ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(color: AppColors.border(isDark)),
+                const SizedBox(height: 8),
+                AiProviderOptionsPanel(
+                  onSaved: () {
+                    if (ctx.mounted) Navigator.pop(ctx);
+                    if (mounted) setState(() {});
+                  },
                 ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(
-                    color: AppColors.primary(isDark),
-                    width: 1.5,
-                  ),
-                ),
-              ),
+              ],
             ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(
-              'Cancel',
-              style: AppTypography.label(isDark, size: 13),
             ),
           ),
-          ElevatedButton(
-            onPressed: () async {
-              await aiService.saveApiKey(keyController.text.trim());
-              if (ctx.mounted) Navigator.pop(ctx);
-              if (mounted) {
-                setState(() {});
-                TelegramToast.show(
-                  this.context,
-                  message: 'AI key updated',
-                  isSuccess: true,
-                );
-              }
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary(isDark),
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ),
-            child: Text(
-              'Save Key',
-              style: GoogleFonts.inter(fontWeight: FontWeight.w600),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
 
-  /// Quantix Bottom Navigation Bar for Compact/Mobile Viewports
+  /// Floating Liquid Glass Bottom Pill with Sliding Droplet Selector
   Widget _buildBottomNav(BuildContext context, bool isDark) {
-    final bottomPadding = MediaQuery.of(context).padding.bottom;
-    final activeColor = AppColors.primary(isDark);
-    final inactiveColor = AppColors.textSecondary(isDark);
+    final activeColor = isDark ? Colors.white : const Color(0xFF3730A3);
+    final inactiveColor = isDark
+        ? Colors.white.withValues(alpha: 0.72)
+        : const Color(0xFF1F2937).withValues(alpha: 0.80);
 
-    return Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: AppColors.surface(isDark),
-        border: Border(
-          top: BorderSide(
-            color: AppColors.border(isDark),
-            width: 1.0,
-          ),
+    return QuantixGlassContainer(
+      borderRadius: 999,
+      padding: const EdgeInsets.all(5),
+      shadows: [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: isDark ? 0.52 : 0.12),
+          blurRadius: 30,
+          offset: const Offset(0, 12),
         ),
-        boxShadow: isDark
-            ? [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.45),
-                  blurRadius: 16,
-                  offset: const Offset(0, -4),
-                ),
-              ]
-            : [
-                BoxShadow(
-                  color: const Color(0xFF0F121E).withValues(alpha: 0.05),
-                  blurRadius: 14,
-                  offset: const Offset(0, -3),
-                ),
-              ],
-      ),
-      padding: EdgeInsets.only(
-        top: 5,
-        bottom: bottomPadding > 4 ? bottomPadding : 6,
-        left: 6,
-        right: 6,
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
+        BoxShadow(
+          color: AppColors.primary(isDark).withValues(alpha: isDark ? 0.14 : 0.06),
+          blurRadius: 16,
+          offset: const Offset(0, 2),
+        ),
+      ],
+      child: Stack(
+        alignment: Alignment.center,
         children: [
-          _NavItemButton(
-            key: const ValueKey('nav_item_0'),
-            index: 0,
-            isSelected: _currentIndex == 0,
-            label: 'Deduct',
-            iconKind: QuantixIconKind.deduct,
-            activeColor: activeColor,
-            inactiveColor: inactiveColor,
-            isDark: isDark,
-            onTap: () => _navigateToTab(0),
+          Positioned.fill(
+            child: AnimatedBuilder(
+              animation: _pageController,
+              builder: (context, _) {
+                double page = _currentIndex.toDouble();
+                if (_pageController.hasClients &&
+                    _pageController.position.hasContentDimensions) {
+                  page = _pageController.page ?? _currentIndex.toDouble();
+                }
+                final alignX = -1.0 + (page.clamp(0.0, 4.0) / 4.0) * 2.0;
+                final glide = (page - page.roundToDouble()).abs() * 2.0;
+                return Align(
+                  alignment: Alignment(alignX, 0),
+                  child: FractionallySizedBox(
+                    widthFactor: 0.2,
+                    heightFactor: 1.0,
+                    child: QuantixLiquidDropletLens(
+                      borderRadius: 999,
+                      isDark: isDark,
+                      morphAmount: glide,
+                      radiantTint: true,
+                    ),
+                  ),
+                );
+              },
+            ),
           ),
-          _NavItemButton(
-            key: const ValueKey('nav_item_1'),
-            index: 1,
-            isSelected: _currentIndex == 1,
-            label: 'Log',
-            iconKind: QuantixIconKind.ledger,
-            activeColor: activeColor,
-            inactiveColor: inactiveColor,
-            isDark: isDark,
-            onTap: () => _navigateToTab(1),
-          ),
-          _AiNavButton(
-            isDark: isDark,
-            isSelected: _currentIndex == 2,
-            onTap: () {
-              HapticFeedback.mediumImpact();
-              _navigateToTab(2);
-            },
-          ),
-          _NavItemButton(
-            key: const ValueKey('nav_item_3'),
-            index: 3,
-            isSelected: _currentIndex == 3,
-            label: 'SKUs',
-            iconKind: QuantixIconKind.catalog,
-            activeColor: activeColor,
-            inactiveColor: inactiveColor,
-            isDark: isDark,
-            onTap: () => _navigateToTab(3),
-          ),
-          _NavItemButton(
-            key: const ValueKey('nav_item_4'),
-            index: 4,
-            isSelected: _currentIndex == 4,
-            label: 'Sync',
-            iconKind: QuantixIconKind.sync,
-            activeColor: activeColor,
-            inactiveColor: inactiveColor,
-            isDark: isDark,
-            onTap: () => _navigateToTab(4),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              _NavItemButton(
+                key: const ValueKey('nav_item_0'),
+                index: 0,
+                isSelected: _currentIndex == 0,
+                label: 'Deduct',
+                iconKind: QuantixIconKind.deduct,
+                activeColor: activeColor,
+                inactiveColor: inactiveColor,
+                isDark: isDark,
+                onTap: () => _navigateToTab(0),
+              ),
+              _NavItemButton(
+                key: const ValueKey('nav_item_1'),
+                index: 1,
+                isSelected: _currentIndex == 1,
+                label: 'Log',
+                iconKind: QuantixIconKind.ledger,
+                activeColor: activeColor,
+                inactiveColor: inactiveColor,
+                isDark: isDark,
+                onTap: () => _navigateToTab(1),
+              ),
+              _NavItemButton(
+                key: const ValueKey('nav_item_2'),
+                index: 2,
+                isSelected: _currentIndex == 2,
+                label: 'AI Agent',
+                iconKind: QuantixIconKind.spark,
+                activeColor: activeColor,
+                inactiveColor: inactiveColor,
+                isDark: isDark,
+                onTap: () => _navigateToTab(2),
+              ),
+              _NavItemButton(
+                key: const ValueKey('nav_item_3'),
+                index: 3,
+                isSelected: _currentIndex == 3,
+                label: 'SKUs',
+                iconKind: QuantixIconKind.catalog,
+                activeColor: activeColor,
+                inactiveColor: inactiveColor,
+                isDark: isDark,
+                onTap: () => _navigateToTab(3),
+              ),
+              _NavItemButton(
+                key: const ValueKey('nav_item_4'),
+                index: 4,
+                isSelected: _currentIndex == 4,
+                label: 'Sync',
+                iconKind: QuantixIconKind.sync,
+                activeColor: activeColor,
+                inactiveColor: inactiveColor,
+                isDark: isDark,
+                onTap: () => _navigateToTab(4),
+              ),
+            ],
           ),
         ],
       ),
@@ -1419,7 +1747,6 @@ class _NavTabMeta {
   final String section;
   final String shortLabel;
   final String title;
-  final String subtitle;
   final QuantixIconKind iconKind;
   final String? badgeText;
 
@@ -1428,163 +1755,12 @@ class _NavTabMeta {
     required this.section,
     required this.shortLabel,
     required this.title,
-    required this.subtitle,
     required this.iconKind,
     this.badgeText,
   });
 }
 
-/// Center Hero AI Orb with subtle diffuse glow and reduced-motion awareness
-class _AiNavButton extends StatefulWidget {
-  final bool isDark;
-  final bool isSelected;
-  final VoidCallback onTap;
-
-  const _AiNavButton({
-    required this.isDark,
-    required this.isSelected,
-    required this.onTap,
-  });
-
-  @override
-  State<_AiNavButton> createState() => _AiNavButtonState();
-}
-
-class _AiNavButtonState extends State<_AiNavButton>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pulseController;
-  late final Animation<double> _glowAnimation;
-  late final Animation<double> _sparkleScale;
-  bool _isPressed = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 2200),
-    )..repeat(reverse: true);
-
-    _glowAnimation = Tween<double>(begin: 0.22, end: 0.50).animate(
-      CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
-    );
-
-    _sparkleScale = Tween<double>(begin: 0.94, end: 1.06).animate(
-      CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
-    );
-  }
-
-  @override
-  void dispose() {
-    _pulseController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final activeColor = AppColors.primary(widget.isDark);
-
-    return Expanded(
-      child: Semantics(
-        button: true,
-        selected: widget.isSelected,
-        label: 'Sai AI Assistant',
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapDown: (_) => setState(() => _isPressed = true),
-          onTapUp: (_) {
-            setState(() => _isPressed = false);
-            widget.onTap();
-          },
-          onTapCancel: () => setState(() => _isPressed = false),
-          child: AnimatedScale(
-            scale: _isPressed && !reduceMotion ? 0.92 : 1.0,
-            duration: const Duration(milliseconds: 110),
-            curve: Curves.easeOutCubic,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                AnimatedBuilder(
-                  animation: _pulseController,
-                  builder: (context, child) {
-                    final glowAlpha = widget.isSelected
-                        ? 0.55
-                        : (reduceMotion ? 0.30 : _glowAnimation.value);
-                    final scale = reduceMotion ? 1.0 : _sparkleScale.value;
-
-                    return Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        gradient: AppColors.primaryGradient(widget.isDark),
-                        border: Border.all(
-                          color: Colors.white.withValues(
-                            alpha: widget.isSelected ? 0.55 : 0.18,
-                          ),
-                          width: widget.isSelected ? 1.4 : 1.0,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: activeColor.withValues(alpha: glowAlpha),
-                            blurRadius: widget.isSelected ? 16 : 10,
-                            spreadRadius: widget.isSelected ? 1.5 : 0.5,
-                            offset: const Offset(0, 2),
-                          ),
-                        ],
-                      ),
-                      child: Center(
-                        child: Transform.scale(
-                          scale: scale,
-                          child: const QuantixVectorIcon(
-                            kind: QuantixIconKind.spark,
-                            color: Colors.white,
-                            size: 18,
-                            filled: true,
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 3),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    'AI Agent',
-                    style: AppTypography.label(
-                      widget.isDark,
-                      size: 10,
-                      weight:
-                          widget.isSelected ? FontWeight.w700 : FontWeight.w600,
-                      color: activeColor,
-                    ),
-                    maxLines: 1,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  curve: Curves.easeOutCubic,
-                  width: widget.isSelected ? 14 : 0,
-                  height: 2.5,
-                  decoration: BoxDecoration(
-                    color: widget.isSelected ? activeColor : Colors.transparent,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Tactile Quantix Navigation Button with Frosted Active Capsule & Glowing Indicator
+/// Tactile Frosted Glass Navigation Button with Unified Thin-Stroke Icon
 class _NavItemButton extends StatefulWidget {
   final int index;
   final bool isSelected;
@@ -1687,27 +1863,13 @@ class _NavItemButtonState extends State<_NavItemButton>
             scale: _isPressed && !reduceMotion ? 0.92 : 1.0,
             duration: const Duration(milliseconds: 100),
             curve: Curves.easeOutCubic,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  curve: Curves.easeOutCubic,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
-                  decoration: BoxDecoration(
-                    gradient:
-                        isSelected ? AppColors.activeNavGradient(isDark) : null,
-                    borderRadius: BorderRadius.circular(14),
-                    border: isSelected
-                        ? Border.all(
-                            color: AppColors.borderHighlight(isDark),
-                            width: 1.0,
-                          )
-                        : null,
-                  ),
-                  child: ScaleTransition(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  ScaleTransition(
                     scale: isSelected && !reduceMotion
                         ? _scaleAnimation
                         : const AlwaysStoppedAnimation(1.0),
@@ -1716,47 +1878,28 @@ class _NavItemButtonState extends State<_NavItemButton>
                       size: 20,
                       filled: isSelected,
                       color: isSelected
-                          ? AppColors.textPrimary(isDark)
+                          ? activeColor
                           : inactiveColor,
                     ),
                   ),
-                ),
-                const SizedBox(height: 3),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    widget.label,
-                    style: AppTypography.label(
-                      isDark,
-                      size: 10.5,
-                      weight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                      color: isSelected
-                          ? AppColors.textPrimary(isDark)
-                          : inactiveColor,
+                  const SizedBox(height: 3),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      widget.label,
+                      style: AppTypography.label(
+                        isDark,
+                        size: 10,
+                        weight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                        color: isSelected
+                            ? activeColor
+                            : inactiveColor,
+                      ),
+                      maxLines: 1,
                     ),
-                    maxLines: 1,
                   ),
-                ),
-                const SizedBox(height: 2),
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  curve: Curves.easeOutCubic,
-                  width: isSelected ? 14 : 0,
-                  height: 2.5,
-                  decoration: BoxDecoration(
-                    color: isSelected ? activeColor : Colors.transparent,
-                    borderRadius: BorderRadius.circular(2),
-                    boxShadow: isSelected && isDark
-                        ? [
-                            BoxShadow(
-                              color: activeColor.withValues(alpha: 0.65),
-                              blurRadius: 6,
-                            ),
-                          ]
-                        : null,
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

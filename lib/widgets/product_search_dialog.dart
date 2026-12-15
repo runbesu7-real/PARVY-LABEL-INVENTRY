@@ -190,7 +190,10 @@ class _ProductSearchDialogState extends State<ProductSearchDialog> {
             // Category Chips
             SizedBox(
               height: 36,
-              child: ListView.separated(
+              child: QuantixScrollEdgeFade(
+                axis: Axis.horizontal,
+                fadeExtent: 14.0,
+                child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 physics: const BouncingScrollPhysics(),
                 padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -243,6 +246,7 @@ class _ProductSearchDialogState extends State<ProductSearchDialog> {
                   );
                 },
               ),
+              ),
             ),
             const SizedBox(height: 12),
 
@@ -270,7 +274,10 @@ class _ProductSearchDialogState extends State<ProductSearchDialog> {
                         ],
                       ),
                     )
-                  : ListView.separated(
+                  : QuantixScrollEdgeFade(
+                      axis: Axis.vertical,
+                      fadeExtent: 14.0,
+                      child: ListView.separated(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 16,
                         vertical: 4,
@@ -365,6 +372,7 @@ class _ProductSearchDialogState extends State<ProductSearchDialog> {
                         );
                       },
                     ),
+                  ),
             ),
           ],
         ),
