@@ -4,7 +4,6 @@
   const state = {
     activeSlip: null,
     activeTab: "history",
-    searchQuery: "",
     busy: false,
     editsByEntryId: {},
   };
@@ -378,7 +377,7 @@
       showBanner(res.messages.join(" "), res.success ? "success" : "warning");
     } catch (err) {
       showBanner(err.message, "error");
-      await loadDashboard(state.activeSlip.slip_id).catch(() => {});
+      await loadDashboard(state.activeSlip.slip_id).catch((e) => console.warn("Dashboard reload failed:", e));
     } finally {
       setBusy(false, "Ready");
     }
@@ -667,7 +666,7 @@
       });
       appendAgentMsg("assistant", res.answer, res);
       if (!el.memoriesDrawer.classList.contains("hidden")) {
-        refreshAgentMemories().catch(() => {});
+        refreshAgentMemories().catch((e) => console.warn("Memories refresh failed:", e));
       }
     } catch (err) {
       appendAgentMsg("assistant", `Error: ${err.message}`, { verified: false, confidence: 0 });

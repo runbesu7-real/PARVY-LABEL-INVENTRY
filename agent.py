@@ -15,9 +15,12 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set
+
+from inventory_catalog import load_master_catalog, match_catalog_sku
 
 # Ensure UTF-8 output on Windows terminals
 if hasattr(sys.stdout, "reconfigure") and sys.stdout:
@@ -29,7 +32,7 @@ if hasattr(sys.stdout, "reconfigure") and sys.stdout:
 from memory.database import DatabaseManager
 from memory.models import Message, Role, UserFact
 from memory.session import SessionManager
-from memory.window import PruneResult, SlidingWindowPruner
+from memory.window import SlidingWindowPruner
 from sheets_bridge import GoogleSheetsBridge
 
 logger = logging.getLogger("sai_assistant")
@@ -45,27 +48,7 @@ DEFAULT_SAI_SYSTEM_PROMPT = (
 DEFAULT_GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash"
 
-def _load_master_catalog() -> List[Dict[str, Any]]:
-    cat_file = os.path.join(os.path.dirname(__file__), "catalog.json")
-    if os.path.exists(cat_file):
-        try:
-            with open(cat_file, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as e:
-            logger.warning("Failed to load catalog.json: %s", e)
-    return [
-        {"name": "Rx - 500mL", "starting": 450, "deducted": 0, "current": 450, "status": "Critical Shortage", "alert": "Action: Urgent Reorder"},
-        {"name": "HZ - 5000 mL", "starting": 1000, "deducted": 0, "current": 1000, "status": "Low Stock", "alert": "Action: Reorder Soon"},
-        {"name": "IM - 500 mL", "starting": 1250, "deducted": 0, "current": 1250, "status": "Monitor Stock", "alert": "Prepare Order"},
-        {"name": "CG - 5000 mL", "starting": 1500, "deducted": 0, "current": 1500, "status": "Monitor Stock", "alert": "Prepare Order"},
-        {"name": "PP - 5000 mL", "starting": 1500, "deducted": 0, "current": 1500, "status": "Monitor Stock", "alert": "Prepare Order"},
-        {"name": "BHT - 100 mL", "starting": 1800, "deducted": 220, "current": 1580, "status": "Monitor Stock", "alert": "Prepare Order"},
-        {"name": "VS - 250 mL", "starting": 1600, "deducted": 0, "current": 1600, "status": "Monitor Stock", "alert": "Prepare Order"},
-        {"name": "BS - 1000 mL", "starting": 2000, "deducted": 0, "current": 2000, "status": "Monitor Stock", "alert": "Prepare Order"},
-        {"name": "LQ - 100 mL", "starting": 2000, "deducted": 0, "current": 2000, "status": "Monitor Stock", "alert": "Prepare Order"},
-    ]
-
-SAMPLE_CATALOG = _load_master_catalog()
+SAMPLE_CATALOG = load_master_catalog()
 
 
 @dataclass
@@ -232,7 +215,7 @@ class SaiAgent:
         """Return the active sliding window message payload."""
         return [m.to_dict() for m in self.session.messages]
 
-    def get_full_database_history(self) -> List[ChatMessage]:
+    def get_full_database_history(self) -> List[Message]:
         """Return the complete audit history from SQLite for this session."""
         return self.db.load_session_history(self.session_id)
 
@@ -251,14 +234,7 @@ class SaiAgent:
     def delete_memory(self, key: str) -> bool:
         """Layer 2: Allow user to inspect, correct, and delete their saved memories."""
         try:
-            with self.db._get_connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute(
-                    "DELETE FROM user_facts WHERE user_id = ? AND key = ?",
-                    (self.user_id, key.strip().lower()),
-                )
-                conn.commit()
-                deleted = cursor.rowcount > 0
+            deleted = self.db.delete_fact(self.user_id, key.strip().lower())
             if deleted:
                 self._refresh_system_prompt()
             return deleted
@@ -471,6 +447,7 @@ class SaiAgent:
                 batch_id=batch_id,
                 quantity=quantity,
                 operator_notes=notes,
+                idempotency_key=idempotency_key,
             )
             return res
 
@@ -483,46 +460,6 @@ class SaiAgent:
             "projectedRemaining": prep["projectedRemaining"],
             "message": f"Deduction of {quantity} labels recorded for {prep['productName']}.",
         }
-
-    def _match_catalog_sku(self, text: str, catalog: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-        clean_text = text.lower()
-        sorted_cat = sorted(catalog, key=lambda p: len(p["name"]), reverse=True)
-
-        # 1. Exact or direct substring match
-        for p in sorted_cat:
-            if p["name"].lower() in clean_text:
-                return p
-
-        def norm(s: str) -> str:
-            return re.sub(r"[\s\-_/]", "", s.lower())
-
-        norm_text = norm(clean_text)
-
-        # 2. Family prefix + volume match (e.g. 'fm 250' -> fam: 'fm', vol: '250')
-        vol_match = re.search(r"\b(\d{2,5})\b", clean_text)
-        prefix_match = re.search(r"\b([a-zA-Z]{2,6})\b", clean_text)
-        if vol_match and prefix_match:
-            vol = vol_match.group(1)
-            pref = prefix_match.group(1).lower()
-            for p in sorted_cat:
-                p_lower = p["name"].lower()
-                p_fam = re.search(r"\b([a-zA-Z]{2,6})\b", p_lower)
-                p_vol = re.search(r"\b(\d{2,5})\b", p_lower)
-                if p_fam and p_fam.group(1).lower() == pref and p_vol and p_vol.group(1) == vol:
-                    return p
-
-        # 3. Normalized substring match (without unit)
-        for p in sorted_cat:
-            p_norm = norm(p["name"])
-            p_norm_nounit = re.sub(r"(?:ml|l|mg|g)$", "", p_norm)
-            if p_norm in norm_text or (len(p_norm_nounit) >= 3 and p_norm_nounit in norm_text):
-                if vol_match:
-                    p_vol = re.search(r"\b(\d{2,5})\b", p["name"])
-                    if p_vol and p_vol.group(1) != vol_match.group(1):
-                        continue
-                return p
-
-        return None
 
     # -------------------------------------------------------------
     # Main Natural Conversation Loop
@@ -648,9 +585,10 @@ class SaiAgent:
                 idempotency_key=idemp_key,
             )
 
-            self.clear_operational_memory()
-
             if commit_res.get("success") or commit_res.get("status") == "success":
+                self.clear_operational_memory()
+                if commit_res.get("synced") is False:
+                    return f"Prepared {qty} labels deduction from batch {batch} for {prod} (queued locally — Sheets webhook not synced)."
                 return f"Done — {qty} labels deducted from batch {batch} for {prod}. Verified and recorded in the spreadsheet."
             else:
                 return f"The deduction could not be recorded: {commit_res.get('error', commit_res.get('message', 'Unknown error'))}. Please check your connection and retry."
@@ -660,7 +598,7 @@ class SaiAgent:
         # Answer the query directly WITHOUT executing or clearing pending deduction!
         # ---------------------------------------------------------
         is_stock_question = any(word in clean for word in ["how many", "how much", "balance", "current stock", "stock of", "inventory of"])
-        matched_sku_for_query = self._match_catalog_sku(text, catalog)
+        matched_sku_for_query = match_catalog_sku(text, catalog)
         if is_stock_question and matched_sku_for_query:
             stock = self.check_stock(matched_sku_for_query["name"])
             return (
@@ -696,7 +634,7 @@ class SaiAgent:
             state.pending_action = "collect_deduction_details"
 
             # 1. Slot: Product Name
-            matched_prod = self._match_catalog_sku(text, catalog)
+            matched_prod = match_catalog_sku(text, catalog)
             unrecognized_attempt = None
             if matched_prod:
                 state.product_name = matched_prod["name"]
@@ -838,7 +776,7 @@ class SaiAgent:
         # Case C: Stock Questions & Balance Lookups
         # ---------------------------------------------------------
         is_stock_question = any(word in clean for word in ["stock", "how many", "how much", "balance", "available", "left", "inventory"])
-        matched_sku = self._match_catalog_sku(text, catalog)
+        matched_sku = match_catalog_sku(text, catalog)
         if matched_sku:
             stock = self.check_stock(matched_sku["name"])
             if is_stock_question or "status" in clean:
@@ -945,9 +883,10 @@ class SaiAgent:
 
         contents = []
         for m in self.session.messages[-6:]:
+            if m.role == Role.SYSTEM or not m.content:
+                continue
             role = "user" if m.role == Role.USER else "model"
-            if m.content:
-                contents.append({"role": role, "parts": [{"text": m.content}]})
+            contents.append({"role": role, "parts": [{"text": m.content}]})
 
         contents.append({"role": "user", "parts": [{"text": text}]})
 

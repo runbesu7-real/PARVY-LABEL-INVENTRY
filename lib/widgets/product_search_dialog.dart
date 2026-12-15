@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/product_model.dart';
+import '../services/catalog_matcher.dart';
 import '../theme/app_theme.dart';
+import 'app_chrome_widgets.dart';
 import 'quantix_ui.dart';
 
 class ProductSearchDialog extends StatefulWidget {
@@ -37,30 +39,16 @@ class _ProductSearchDialogState extends State<ProductSearchDialog> {
   }
 
   void _filter() {
-    final query = _searchController.text.trim().toLowerCase();
     setState(() {
-      _filteredProducts = widget.products.where((p) {
-        final matchesQuery =
-            query.isEmpty || p.productName.toLowerCase().contains(query);
-        final matchesCategory = _selectedCategory == 'All' ||
-            p.productName
-                .toLowerCase()
-                .startsWith(_selectedCategory.toLowerCase());
-        return matchesQuery && matchesCategory;
-      }).toList();
+      _filteredProducts = CatalogMatcher.filter(
+        widget.products,
+        query: _searchController.text,
+        category: _selectedCategory,
+      );
     });
   }
 
-  List<String> get _categories {
-    final Set<String> prefixes = {'All'};
-    for (final p in widget.products) {
-      final parts = p.productName.split('-');
-      if (parts.isNotEmpty) {
-        prefixes.add(parts[0].trim());
-      }
-    }
-    return prefixes.toList();
-  }
+  List<String> get _categories => CatalogMatcher.categories(widget.products);
 
   @override
   Widget build(BuildContext context) {
@@ -132,58 +120,10 @@ class _ProductSearchDialogState extends State<ProductSearchDialog> {
             // Search Bar
             Padding(
               padding: const EdgeInsets.all(16),
-              child: TextField(
+              child: SearchPillField(
                 controller: _searchController,
-                autofocus: true,
-                style: AppTypography.body(isDark, size: 14),
-                decoration: InputDecoration(
-                  hintText: 'Search product name (e.g. AZ, FM, 100 mL)...',
-                  hintStyle: AppTypography.body(
-                    isDark,
-                    size: 13.5,
-                    weight: FontWeight.w400,
-                    color: AppColors.textTertiary(isDark),
-                  ),
-                  prefixIcon: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: QuantixVectorIcon(
-                      kind: QuantixIconKind.search,
-                      size: 18,
-                      color: AppColors.textSecondary(isDark),
-                    ),
-                  ),
-                  suffixIcon: _searchController.text.isNotEmpty
-                      ? IconButton(
-                          icon: Icon(
-                            Icons.clear_rounded,
-                            size: 18,
-                            color: AppColors.textSecondary(isDark),
-                          ),
-                          onPressed: () => _searchController.clear(),
-                        )
-                      : null,
-                  filled: true,
-                  fillColor: AppColors.surfaceNested(isDark),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: AppColors.border(isDark)),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: AppColors.border(isDark)),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(
-                      color: AppColors.primary(isDark),
-                      width: 1.5,
-                    ),
-                  ),
-                ),
+                hintText: 'Search product name (e.g. AZ, FM, 100 mL)...',
+                hasQuery: _searchController.text.isNotEmpty,
               ),
             ),
 
@@ -293,12 +233,7 @@ class _ProductSearchDialogState extends State<ProductSearchDialog> {
                         final isCurrentSelected =
                             widget.selectedProduct == product.productName;
 
-                        QuantixBadgeTone tone = QuantixBadgeTone.positive;
-                        if (product.currentStock <= 500) {
-                          tone = QuantixBadgeTone.negative;
-                        } else if (product.currentStock <= 2000) {
-                          tone = QuantixBadgeTone.warning;
-                        }
+                        final tone = stockTierBadgeTone(product.tier);
 
                         return InkWell(
                           onTap: () {

@@ -65,7 +65,6 @@ class AppColors {
   // Borders & Hairline Dividers
   static const Color borderLight = Color(0xFFE2E5F1);
   static const Color borderDark = Color(0xFF222534);
-  static const Color borderSubtleDark = Color(0xFF191B26);
   static const Color borderHighlightLight = Color(0xFFC7CDE8);
   static const Color borderHighlightDark = Color(0xFF343952);
 
@@ -90,7 +89,6 @@ class AppColors {
   static const Color errorLight = Color(0xFFDC2626);
   static const Color errorDark = Color(0xFFF87171);
 
-  static const Color info = Color(0xFF3B82F6);
   static const Color infoLight = Color(0xFF2563EB);
   static const Color infoDark = Color(0xFF60A5FA);
 
@@ -99,7 +97,6 @@ class AppColors {
   static Color secondaryAccent(bool isDark) =>
       isDark ? secondaryAccentDark : secondaryAccentLight;
   static Color canvas(bool isDark) => isDark ? canvasDark : canvasLight;
-  static Color background(bool isDark) => canvas(isDark);
   static Color ambientTop(bool isDark) =>
       isDark ? ambientTopDark : ambientTopLight;
   static Color surface(bool isDark) => isDark ? surfaceDark : surfaceLight;

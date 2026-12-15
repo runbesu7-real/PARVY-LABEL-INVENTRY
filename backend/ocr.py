@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import base64
+import logging
 from typing import Any, Optional
 
 from backend.config import Settings
 from backend.models import OCRSlipPayload
 
 MAX_INLINE_BYTES = 20 * 1024 * 1024
+logger = logging.getLogger(__name__)
 
 SLIP_OCR_SYSTEM_PROMPT = (
     "You are an ultra-accurate pharmaceutical packaging slip OCR extractor. "
@@ -113,8 +115,8 @@ class SlipOCRService:
                 retried = _run_ocr("high", "high")
                 if len(retried.entries) >= len(payload.entries):
                     payload = retried
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("High-res OCR retry failed, keeping initial extraction: %s", exc)
 
         # Ensure strict 1..N ordering if the model skipped sequence numbers
         for idx, entry in enumerate(payload.entries, start=1):

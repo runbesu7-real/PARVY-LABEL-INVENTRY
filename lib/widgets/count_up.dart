@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
-/// CountUp widget inspired by React Bits (https://reactbits.dev/text-animations/count-up)
-/// Smoothly animates numeric text from [from] to [to] using customizable easing curves,
-/// duration, delay, prefixes, suffixes, separators, and decimals.
+import '../utils/formatters.dart';
+
+/// Smoothly animates numeric text from [from] to [to] using easing curves,
+/// optional delay, prefixes, suffixes, separators, and decimals.
 class CountUp extends StatefulWidget {
   final num to;
   final num from;
@@ -42,6 +45,7 @@ class CountUp extends StatefulWidget {
 class _CountUpState extends State<CountUp> with SingleTickerProviderStateMixin {
   late AnimationController _controller;
   late Animation<double> _animation;
+  Timer? _delayTimer;
 
   @override
   void initState() {
@@ -55,7 +59,7 @@ class _CountUpState extends State<CountUp> with SingleTickerProviderStateMixin {
     if (widget.delay == Duration.zero) {
       _controller.forward();
     } else {
-      Future.delayed(widget.delay, () {
+      _delayTimer = Timer(widget.delay, () {
         if (mounted) _controller.forward();
       });
     }
@@ -65,9 +69,8 @@ class _CountUpState extends State<CountUp> with SingleTickerProviderStateMixin {
   void didUpdateWidget(covariant CountUp oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.to != widget.to) {
-      final current = _animation.value;
       _animation = Tween<double>(
-        begin: current,
+        begin: _animation.value,
         end: widget.to.toDouble(),
       ).animate(CurvedAnimation(parent: _controller, curve: widget.curve));
       _controller.duration = widget.duration;
@@ -77,21 +80,9 @@ class _CountUpState extends State<CountUp> with SingleTickerProviderStateMixin {
 
   @override
   void dispose() {
+    _delayTimer?.cancel();
     _controller.dispose();
     super.dispose();
-  }
-
-  String _formatNumber(double val) {
-    final fixed = val.toStringAsFixed(widget.decimals);
-    if (widget.separator.isEmpty) {
-      return fixed;
-    }
-    final parts = fixed.split('.');
-    final integerPart = parts[0].replaceAllMapped(
-      RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
-      (Match m) => '${m[1]}${widget.separator}',
-    );
-    return parts.length > 1 ? '$integerPart.${parts[1]}' : integerPart;
   }
 
   @override
@@ -99,8 +90,13 @@ class _CountUpState extends State<CountUp> with SingleTickerProviderStateMixin {
     return AnimatedBuilder(
       animation: _animation,
       builder: (context, child) {
+        final formatted = AppFormatters.formatNumber(
+          _animation.value,
+          decimals: widget.decimals,
+          separator: widget.separator,
+        );
         return Text(
-          '${widget.prefix}${_formatNumber(_animation.value)}${widget.suffix}',
+          '${widget.prefix}$formatted${widget.suffix}',
           style: widget.style,
           textAlign: widget.textAlign,
           overflow: widget.overflow,

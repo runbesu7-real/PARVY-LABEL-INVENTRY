@@ -197,8 +197,6 @@ class GoogleSheetsClient:
             product_name = str(row[p_col]).strip() if len(row) > p_col else ""
             raw_qty = row[q_col] if len(row) > q_col else ""
 
-            if not batch_id and not product_name:
-                continue
             if not batch_id or not product_name:
                 continue
 

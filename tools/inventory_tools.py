@@ -217,7 +217,8 @@ class InventoryTools:
                     if history is not None:
                         matching = [
                             h for h in history
-                            if h.get("product") == product_info["name"] and h.get("batch") == clean_batch
+                            if (h.get("productName") or h.get("product")) == product_info["name"]
+                            and (h.get("batchId") or h.get("batch")) == clean_batch
                         ]
                         if not matching:
                             verified = False

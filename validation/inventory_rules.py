@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from typing import Any, Dict, List, Optional
+from inventory_catalog import KNOWN_FAMILIES
 from schemas.orchestration_schemas import ExtractedEntities, ValidationResult
 from sheets_bridge import GoogleSheetsBridge
 
@@ -87,8 +88,7 @@ class InventoryRuleValidator:
         if "-" in clean_batch or "/" in clean_batch:
             sep = "-" if "-" in clean_batch else "/"
             batch_prefix = re.sub(r"[^a-zA-Z0-9]", "", clean_batch.split(sep)[0]).lower()
-            known_prefixes = ["fm", "rx", "bs", "az", "hz", "cg", "pp", "bht", "im", "lq", "l15", "lt", "ld", "nb", "lv", "tm", "vs", "zd", "nd", "bh", "eq", "ll", "onl", "tz"]
-            if batch_prefix in known_prefixes and prod_prefix in known_prefixes:
+            if batch_prefix in KNOWN_FAMILIES and prod_prefix in KNOWN_FAMILIES:
                 if batch_prefix != prod_prefix:
                     return ValidationResult(
                         is_valid=False,

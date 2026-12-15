@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
@@ -29,6 +30,7 @@ from backend.ocr import SlipOCRService
 from backend.sheets_client import GoogleSheetsClient
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+logger = logging.getLogger(__name__)
 
 
 def create_app(
@@ -61,8 +63,8 @@ def create_app(
             async def _safe_startup_sync() -> None:
                 try:
                     await engine.sync_stock(force=False)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Background startup stock sync failed: %s", exc)
 
             try:
                 metrics = await asyncio.to_thread(store.get_dashboard_metrics)
@@ -70,9 +72,8 @@ def create_app(
                     await engine.sync_stock(force=False)
                 else:
                     bg_sync_task = asyncio.create_task(_safe_startup_sync())
-            except Exception:
-                # Non-fatal on startup; dashboard displays exact sync state
-                pass
+            except Exception as exc:
+                logger.warning("Startup stock sync failed (non-fatal): %s", exc)
 
         yield
 
@@ -177,14 +178,7 @@ def create_app(
     async def get_slip(request: Request, slip_id: str) -> SlipSummaryView:
         try:
             eng = _engine(request)
-            slip = await asyncio.to_thread(eng.db.get_slip, slip_id)
-            if not slip:
-                raise KeyError(f"Slip '{slip_id}' not found.")
-            return await asyncio.to_thread(
-                eng._build_slip_summary,
-                slip,
-                messages=[slip["status_message"]] if slip.get("status_message") else [],
-            )
+            return await asyncio.to_thread(eng.get_slip_summary, slip_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

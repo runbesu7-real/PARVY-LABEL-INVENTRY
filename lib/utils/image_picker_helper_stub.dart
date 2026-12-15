@@ -1,11 +1,5 @@
-import 'dart:typed_data';
-
-class PickedImageData {
-  final Uint8List bytes;
-  final String name;
-
-  const PickedImageData({required this.bytes, required this.name});
-}
+import 'image_picker_types.dart';
+export 'image_picker_types.dart';
 
 Future<PickedImageData?> pickImageWeb({bool useCamera = false}) async {
   return null;

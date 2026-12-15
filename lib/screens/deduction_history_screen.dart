@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/deduction_entry.dart';
 import '../services/google_sheets_service.dart';
+import '../widgets/app_chrome_widgets.dart';
 import '../widgets/telegram_widgets.dart';
 import '../widgets/quantix_ui.dart';
 import '../theme/app_theme.dart';
@@ -50,7 +51,6 @@ class _DeductionHistoryScreenState extends State<DeductionHistoryScreen> {
     if (!silent && _entries.isEmpty) {
       setState(() => _isLoading = true);
     }
-    await GoogleSheetsService().cleanInvalidAndDuplicateEntries();
 
     final list = await GoogleSheetsService().fetchRecentDeductions();
     if (mounted) {
@@ -192,14 +192,9 @@ class _DeductionHistoryScreenState extends State<DeductionHistoryScreen> {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return Scaffold(
-      backgroundColor: widget.topOverlayInset > 0
-          ? Colors.transparent
-          : AppColors.canvas(isDark),
-      body: QuantixAmbientBackground(
-        isDark: isDark,
-        enabled: widget.topOverlayInset == 0,
-        child: RefreshIndicator(
+    return QuantixPageShell(
+      topOverlayInset: widget.topOverlayInset,
+      child: RefreshIndicator(
           onRefresh: () async {
             HapticFeedback.mediumImpact();
             await _loadHistory(silent: true);
@@ -379,7 +374,6 @@ class _DeductionHistoryScreenState extends State<DeductionHistoryScreen> {
             ),
           ),
         ),
-      ),
     );
   }
 
@@ -839,60 +833,13 @@ class _DeductionHistoryHeaderBlock extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 10),
-        SizedBox(
+        SearchPillField(
+          controller: searchController,
+          hintText: 'Filter by Batch ID, Product, or Date...',
+          hasQuery: filterQuery.isNotEmpty,
+          onClear: onClearSearch,
           height: 44,
-          child: TextField(
-            controller: searchController,
-            style: AppTypography.body(isDark, size: 13),
-            decoration: InputDecoration(
-              hintText: 'Filter by Batch ID, Product, or Date...',
-              hintStyle: AppTypography.body(
-                isDark,
-                size: 13,
-                weight: FontWeight.w400,
-                color: AppColors.textTertiary(isDark),
-              ),
-              prefixIcon: Padding(
-                padding: const EdgeInsets.all(12),
-                child: QuantixVectorIcon(
-                  kind: QuantixIconKind.search,
-                  size: 18,
-                  color: AppColors.textSecondary(isDark),
-                ),
-              ),
-              suffixIcon: filterQuery.isNotEmpty
-                  ? IconButton(
-                      icon: Icon(
-                        Icons.clear_rounded,
-                        size: 18,
-                        color: AppColors.textSecondary(isDark),
-                      ),
-                      onPressed: onClearSearch,
-                    )
-                  : null,
-              filled: true,
-              fillColor: AppColors.glassFieldFill(isDark),
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 10,
-              ),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(999),
-                borderSide: BorderSide(color: AppColors.glassRimSoft(isDark)),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(999),
-                borderSide: BorderSide(color: AppColors.glassRimSoft(isDark)),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(999),
-                borderSide: BorderSide(
-                  color: AppColors.primary(isDark),
-                  width: 1.5,
-                ),
-              ),
-            ),
-          ),
+          compact: true,
         ),
       ],
     );

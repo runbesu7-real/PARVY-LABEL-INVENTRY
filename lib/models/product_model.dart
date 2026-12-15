@@ -1,4 +1,15 @@
+enum StockTier {
+  critical,
+  low,
+  monitor,
+  adequate,
+}
+
 class ProductItem {
+  static const int criticalThreshold = 500;
+  static const int lowThreshold = 1000;
+  static const int monitorThreshold = 2000;
+
   final String productName;
   final int startingStock;
   final int totalDeducted;
@@ -14,6 +25,68 @@ class ProductItem {
     this.stockStatus = 'Adequate Stock',
     this.shortageAlert = 'In Stock',
   });
+
+  static StockTier classifyTier(int currentStock) {
+    if (currentStock <= criticalThreshold) return StockTier.critical;
+    if (currentStock <= lowThreshold) return StockTier.low;
+    if (currentStock <= monitorThreshold) return StockTier.monitor;
+    return StockTier.adequate;
+  }
+
+  static String statusLabelForTier(StockTier tier) => switch (tier) {
+        StockTier.critical => 'Critical Shortage',
+        StockTier.low => 'Low Stock',
+        StockTier.monitor => 'Monitor Stock',
+        StockTier.adequate => 'Adequate Stock',
+      };
+
+  static String alertLabelForTier(StockTier tier) => switch (tier) {
+        StockTier.critical => 'Action: Urgent Reorder',
+        StockTier.low => 'Action: Reorder Soon',
+        StockTier.monitor => 'Prepare Order',
+        StockTier.adequate => 'In Stock',
+      };
+
+  StockTier get tier {
+    final s = stockStatus.toLowerCase();
+    if (s.contains('critical')) return StockTier.critical;
+    if (s.contains('low')) return StockTier.low;
+    if (s.contains('monitor')) return StockTier.monitor;
+    if (s.contains('adequate')) return StockTier.adequate;
+    return classifyTier(currentStock);
+  }
+
+  factory ProductItem.fromStock({
+    required String productName,
+    required int startingStock,
+    required int totalDeducted,
+    required int currentStock,
+  }) {
+    final tier = classifyTier(currentStock);
+    return ProductItem(
+      productName: productName,
+      startingStock: startingStock,
+      totalDeducted: totalDeducted,
+      currentStock: currentStock,
+      stockStatus: statusLabelForTier(tier),
+      shortageAlert: alertLabelForTier(tier),
+    );
+  }
+
+  /// Generates a 6-point illustrative trajectory from starting to current stock.
+  List<double> buildTrajectoryPoints() {
+    final s = startingStock.toDouble().clamp(1.0, double.infinity);
+    final c = currentStock.toDouble().clamp(0.0, s);
+    final delta = s - c;
+    return [
+      s,
+      s - delta * 0.18,
+      s - delta * 0.42,
+      s - delta * 0.36,
+      s - delta * 0.78,
+      c,
+    ];
+  }
 
   factory ProductItem.fromJson(Map<String, dynamic> json) {
     return ProductItem(

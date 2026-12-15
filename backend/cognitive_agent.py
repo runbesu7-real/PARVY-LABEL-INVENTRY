@@ -175,7 +175,7 @@ class CognitiveAgent:
 
         return await asyncio.to_thread(self._chat_sync, clean_msg, session_id)
 
-    def _build_cognitive_context(self, session_id: str) -> str:
+    def _build_cognitive_context(self) -> str:
         metrics = self.db.get_dashboard_metrics()
         semantic = self.db.get_semantic_memories(limit=8)
         episodic = self.db.get_episodic_memories(limit=4)
@@ -217,8 +217,7 @@ class CognitiveAgent:
         if name == "sync_with_google_sheets":
             force = bool(args.get("force", False))
             try:
-                with self.engine._state_rlock:
-                    res = self.engine._sync_stock_sync(force=force)
+                res = self.engine.sync_stock_sync(force=force)
                 return res.model_dump()
             except Exception as exc:
                 return {"synced": False, "error": str(exc)}
@@ -311,10 +310,10 @@ class CognitiveAgent:
 
     def _chat_sync(self, message: str, session_id: str) -> AgentChatResponse:
         client = self._get_client()
-        system_prompt = self._build_cognitive_context(session_id)
+        system_prompt = self._build_cognitive_context()
 
         # Build working memory history + current question
-        working_turns = self.db.get_working_memory(session_id, limit=6, include_evidence=False)
+        working_turns = self.db.get_working_memory(session_id, limit=6)
         history: List[Dict[str, Any]] = []
         for t in working_turns:
             if t["role"] == "user":
@@ -352,52 +351,40 @@ class CognitiveAgent:
                 break
             draft_answer = ""
 
-            if len(fc_steps) > 1:
-                def _run_fc(fc_item: Any) -> Dict[str, Any]:
-                    fn_name_i = fc_item.name
-                    fn_args_i = dict(fc_item.arguments or {})
-                    loc_sql: List[str] = []
-                    loc_mem: List[str] = []
-                    res_i = self._execute_tool(fn_name_i, fn_args_i, loc_sql, loc_mem)
-                    return {
-                        "fc": fc_item,
-                        "name": fn_name_i,
-                        "args": fn_args_i,
-                        "res": res_i,
-                        "sql": loc_sql,
-                        "mem": loc_mem,
-                    }
+            def _run_fc(fc_item: Any) -> Dict[str, Any]:
+                fn_name_i = fc_item.name
+                fn_args_i = dict(fc_item.arguments or {})
+                loc_sql: List[str] = []
+                loc_mem: List[str] = []
+                res_i = self._execute_tool(fn_name_i, fn_args_i, loc_sql, loc_mem)
+                return {
+                    "fc": fc_item,
+                    "name": fn_name_i,
+                    "args": fn_args_i,
+                    "res": res_i,
+                    "sql": loc_sql,
+                    "mem": loc_mem,
+                }
 
+            if len(fc_steps) > 1:
                 with ThreadPoolExecutor(max_workers=min(4, len(fc_steps))) as pool:
                     results_list = list(pool.map(_run_fc, fc_steps))
-                for item in results_list:
-                    tools_used.append(item["name"])
-                    sql_queries.extend(item["sql"])
-                    memories_learned.extend(item["mem"])
-                    evidence_records.append({"tool": item["name"], "args": item["args"], "result": item["res"]})
-                    history.append(
-                        {
-                            "type": "function_result",
-                            "name": item["name"],
-                            "call_id": item["fc"].id,
-                            "result": [{"type": "text", "text": json.dumps(item["res"], default=str)}],
-                        }
-                    )
             else:
-                for fc in fc_steps:
-                    fn_name = fc.name
-                    fn_args = dict(fc.arguments or {})
-                    tools_used.append(fn_name)
-                    tool_res = self._execute_tool(fn_name, fn_args, sql_queries, memories_learned)
-                    evidence_records.append({"tool": fn_name, "args": fn_args, "result": tool_res})
-                    history.append(
-                        {
-                            "type": "function_result",
-                            "name": fn_name,
-                            "call_id": fc.id,
-                            "result": [{"type": "text", "text": json.dumps(tool_res, default=str)}],
-                        }
-                    )
+                results_list = [_run_fc(fc) for fc in fc_steps]
+
+            for item in results_list:
+                tools_used.append(item["name"])
+                sql_queries.extend(item["sql"])
+                memories_learned.extend(item["mem"])
+                evidence_records.append({"tool": item["name"], "args": item["args"], "result": item["res"]})
+                history.append(
+                    {
+                        "type": "function_result",
+                        "name": item["name"],
+                        "call_id": item["fc"].id,
+                        "result": [{"type": "text", "text": json.dumps(item["res"], default=str)}],
+                    }
+                )
 
             if getattr(interaction, "output_text", None):
                 draft_answer = interaction.output_text.strip()

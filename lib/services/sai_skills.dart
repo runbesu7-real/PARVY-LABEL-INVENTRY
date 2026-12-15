@@ -1,4 +1,5 @@
 import '../models/product_model.dart';
+import 'catalog_matcher.dart';
 import 'google_sheets_service.dart';
 
 /// Domain skills, compact live-context builder, and fast tool executors for Sai.
@@ -150,16 +151,13 @@ class SaiSkills {
 
   static dynamic _normalizeOpenAiSchema(dynamic node) {
     if (node is Map) {
-      final out = <String, dynamic>{};
-      for (final entry in node.entries) {
-        final key = entry.key.toString();
-        if (key == 'type' && entry.value is String) {
-          out[key] = (entry.value as String).toLowerCase();
-        } else {
-          out[key] = _normalizeOpenAiSchema(entry.value);
-        }
-      }
-      return out;
+      return node.map((k, v) {
+        final key = k.toString();
+        return MapEntry(
+          key,
+          (key == 'type' && v is String) ? v.toLowerCase() : _normalizeOpenAiSchema(v),
+        );
+      });
     }
     if (node is List) {
       return node.map(_normalizeOpenAiSchema).toList();
@@ -196,10 +194,11 @@ Rules:
 
     if (includeCatalogSnapshot) {
       final catalogSnapshot = products.map((p) {
-        final lowStatus = p.stockStatus.toLowerCase();
-        final tag = lowStatus.contains('critical')
-            ? '(CRIT)'
-            : (lowStatus.contains('low') ? '(LOW)' : '');
+        final tag = switch (p.tier) {
+          StockTier.critical => '(CRIT)',
+          StockTier.low => '(LOW)',
+          StockTier.monitor || StockTier.adequate => '',
+        };
         return '${p.productName}=${p.currentStock}$tag';
       }).join(' | ');
       buf.writeln('[LIVE INVENTORY SNAPSHOT (${products.length} SKUs)]');
@@ -231,6 +230,127 @@ Rules:
     return '$staticDomainInstruction\n\n${buildDynamicContextBlock(episodes: episodes)}';
   }
 
+  static Map<String, dynamic> checkStock(String skuQuery) {
+    final query = skuQuery.trim().toLowerCase();
+    if (query.isEmpty) {
+      return {'found': false, 'message': 'No product query provided.'};
+    }
+
+    final products = GoogleSheetsService().cachedProducts;
+    final matched = CatalogMatcher.findBestMatch(products, skuQuery);
+    if (matched != null) {
+      return {
+        'found': true,
+        'productName': matched.productName,
+        'startingStock': matched.startingStock,
+        'totalDeducted': matched.totalDeducted,
+        'currentStock': matched.currentStock,
+        'stockStatus': matched.stockStatus,
+        'shortageAlert': matched.shortageAlert,
+      };
+    }
+
+    final partials = products
+        .where((p) {
+          final tokens = query.split(RegExp(r'\s+'));
+          return tokens.any((t) => t.length > 2 && p.productName.toLowerCase().contains(t));
+        })
+        .take(3)
+        .toList();
+
+    if (partials.isNotEmpty) {
+      return {
+        'found': false,
+        'message':
+            'No exact match for "$skuQuery". Did you mean: ${partials.map((p) => p.productName).join(', ')}?',
+        'suggestions': partials.map((p) => p.toJson()).toList(),
+      };
+    }
+
+    return {
+      'found': false,
+      'message': 'No product matching "$skuQuery" found in ${products.length} tracked SKUs.',
+    };
+  }
+
+  static Map<String, dynamic> listCriticalShortages([String? filter]) {
+    final products = GoogleSheetsService().cachedProducts;
+    final cleanFilter = (filter ?? '').trim().toLowerCase();
+    final critical = products.where((p) => p.tier == StockTier.critical).toList();
+    final low = products.where((p) => p.tier == StockTier.low).toList();
+    final monitor = products.where((p) => p.tier == StockTier.monitor).toList();
+
+    final includeCritical = cleanFilter.isEmpty || cleanFilter.contains('critical') || cleanFilter == 'all';
+    final includeLow = cleanFilter.isEmpty || cleanFilter.contains('low') || cleanFilter == 'all';
+    final includeMonitor = cleanFilter.isEmpty || cleanFilter.contains('monitor') || cleanFilter == 'all';
+
+    return {
+      if (cleanFilter.isNotEmpty) 'filter': cleanFilter,
+      'criticalCount': critical.length,
+      'lowCount': low.length,
+      'monitorCount': monitor.length,
+      if (includeCritical)
+        'criticalItems': critical
+            .map((p) => {
+                  'productName': p.productName,
+                  'currentStock': p.currentStock,
+                  'status': p.stockStatus,
+                  'alert': p.shortageAlert,
+                })
+            .toList(),
+      if (includeLow)
+        'lowItems': low
+            .map((p) => {
+                  'productName': p.productName,
+                  'currentStock': p.currentStock,
+                  'status': p.stockStatus,
+                })
+            .toList(),
+      if (includeMonitor && cleanFilter.contains('monitor'))
+        'monitorItems': monitor
+            .map((p) => {
+                  'productName': p.productName,
+                  'currentStock': p.currentStock,
+                  'status': p.stockStatus,
+                })
+            .toList(),
+    };
+  }
+
+  static Map<String, dynamic> analyzeInventory([String? focus]) {
+    final products = GoogleSheetsService().cachedProducts;
+    final cleanFocus = (focus ?? '').trim().toLowerCase();
+    final totalStock = products.fold<int>(0, (sum, p) => sum + p.currentStock);
+    final totalStarting = products.fold<int>(0, (sum, p) => sum + p.startingStock);
+    final totalDeducted = products.fold<int>(0, (sum, p) => sum + p.totalDeducted);
+
+    final summary = <String, dynamic>{
+      if (cleanFocus.isNotEmpty) 'focus': cleanFocus,
+      'totalSkus': products.length,
+      'totalStock': totalStock,
+      'totalStartingStock': totalStarting,
+      'totalUnitsDeducted': totalDeducted,
+      'criticalCount': products.where((p) => p.tier == StockTier.critical).length,
+      'lowCount': products.where((p) => p.tier == StockTier.low).length,
+      'monitorCount': products.where((p) => p.tier == StockTier.monitor).length,
+      'adequateCount': products.where((p) => p.tier == StockTier.adequate).length,
+    };
+
+    if (cleanFocus == 'shortages') {
+      summary['shortageItems'] = products
+          .where((p) => p.tier == StockTier.critical || p.tier == StockTier.low)
+          .map((p) => {'productName': p.productName, 'currentStock': p.currentStock, 'status': p.stockStatus})
+          .toList();
+    } else if (cleanFocus == 'top_usage') {
+      final sorted = [...products]..sort((a, b) => b.totalDeducted.compareTo(a.totalDeducted));
+      summary['topUsedItems'] = sorted
+          .take(5)
+          .map((p) => {'productName': p.productName, 'totalDeducted': p.totalDeducted, 'currentStock': p.currentStock})
+          .toList();
+    }
+    return summary;
+  }
+
   /// Fast fuzzy catalog search across all cached products.
   static Map<String, dynamic> searchCatalog({
     String query = '',
@@ -238,35 +358,24 @@ Rules:
     int limit = 10,
   }) {
     final products = GoogleSheetsService().cachedProducts;
-    final q = query.trim().toLowerCase();
-    final sf = statusFilter.trim().toLowerCase();
-    final maxItems = limit.clamp(1, 30);
+    final matches = CatalogMatcher.filter(
+      products,
+      query: query,
+      statusFilter: statusFilter.isEmpty ? 'All' : statusFilter,
+    ).take(limit.clamp(1, 30));
 
-    Iterable<ProductItem> matches = products;
-    if (q.isNotEmpty) {
-      final tokens = q.split(RegExp(r'[\s\-_/]+')).where((t) => t.isNotEmpty).toList();
-      matches = matches.where((p) {
-        final name = p.productName.toLowerCase();
-        return tokens.every((t) => name.contains(t));
-      });
-    }
-    if (sf.isNotEmpty) {
-      matches = matches.where((p) => p.stockStatus.toLowerCase().contains(sf));
-    }
+    final list = matches
+        .map((p) => {
+              'productName': p.productName,
+              'currentStock': p.currentStock,
+              'startingStock': p.startingStock,
+              'totalDeducted': p.totalDeducted,
+              'stockStatus': p.stockStatus,
+              'shortageAlert': p.shortageAlert,
+            })
+        .toList();
 
-    final list = matches.take(maxItems).map((p) => {
-          'productName': p.productName,
-          'currentStock': p.currentStock,
-          'startingStock': p.startingStock,
-          'totalDeducted': p.totalDeducted,
-          'stockStatus': p.stockStatus,
-          'shortageAlert': p.shortageAlert,
-        }).toList();
-
-    return {
-      'count': list.length,
-      'matches': list,
-    };
+    return {'count': list.length, 'matches': list};
   }
 
   /// Reads recent deduction entries with optional product/batch filtering.
@@ -288,15 +397,18 @@ Rules:
       filtered = filtered.where((e) => e.batchId.toLowerCase().contains(bq));
     }
 
-    final list = filtered.take(maxItems).map((e) => {
-          'date': e.date,
-          'productName': e.productName,
-          'batchId': e.batchId,
-          'quantityDeducted': e.quantityDeducted,
-          'remainingBalance': e.remainingBalance,
-          'operatorNotes': e.operatorNotes,
-          'isSynced': e.isSynced,
-        }).toList();
+    final list = filtered
+        .take(maxItems)
+        .map((e) => {
+              'date': e.date,
+              'productName': e.productName,
+              'batchId': e.batchId,
+              'quantityDeducted': e.quantityDeducted,
+              'remainingBalance': e.remainingBalance,
+              'operatorNotes': e.operatorNotes,
+              'isSynced': e.isSynced,
+            })
+        .toList();
 
     return {
       'count': list.length,
@@ -336,7 +448,8 @@ Rules:
         ? List<ProductItem>.from(products)
         : products.where((p) {
             final name = p.productName.toLowerCase();
-            return name.startsWith(fam) || name.split('-').first.trim() == fam;
+            return name.startsWith(fam) ||
+                CatalogMatcher.familyPrefix(p.productName).toLowerCase() == fam;
           }).toList();
 
     double burnPct(ProductItem p) =>
@@ -362,18 +475,22 @@ Rules:
     final totalDeducted = filtered.fold<int>(0, (s, p) => s + p.totalDeducted);
 
     return {
-      'matchedCount': filtered.length,
-      'totalStartingStock': totalStarting,
-      'totalDeducted': totalDeducted,
-      'totalCurrentStock': totalCurrent,
-      'items': filtered.take(maxItems).map((p) => {
-            'productName': p.productName,
-            'startingStock': p.startingStock,
-            'totalDeducted': p.totalDeducted,
-            'currentStock': p.currentStock,
-            'burnPercent': double.parse(burnPct(p).toStringAsFixed(1)),
-            'stockStatus': p.stockStatus,
-          }).toList(),
+      'familyFilter': familyPrefix.isEmpty ? 'ALL' : familyPrefix.toUpperCase(),
+      'matchedSkus': filtered.length,
+      'aggregateStartingStock': totalStarting,
+      'aggregateTotalDeducted': totalDeducted,
+      'aggregateCurrentStock': totalCurrent,
+      'items': filtered
+          .take(maxItems)
+          .map((p) => {
+                'productName': p.productName,
+                'startingStock': p.startingStock,
+                'totalDeducted': p.totalDeducted,
+                'currentStock': p.currentStock,
+                'burnPercent': double.parse(burnPct(p).toStringAsFixed(1)),
+                'status': p.stockStatus,
+              })
+          .toList(),
     };
   }
 }

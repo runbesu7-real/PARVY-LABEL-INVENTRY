@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/product_model.dart';
+import '../services/catalog_matcher.dart';
 import '../services/google_sheets_service.dart';
+import '../widgets/app_chrome_widgets.dart';
 import '../widgets/telegram_widgets.dart';
 import '../widgets/quantix_ui.dart';
 import '../theme/app_theme.dart';
@@ -66,42 +68,19 @@ class _StockCatalogScreenState extends State<StockCatalogScreen> {
     }
   }
 
-  List<ProductItem> get _filteredProducts {
-    return _products.where((p) {
-      final matchesQuery = _searchQuery.isEmpty ||
-          p.productName.toLowerCase().contains(_searchQuery);
-      final matchesStatus = _selectedStatus == 'All' ||
-          p.stockStatus.toLowerCase() == _selectedStatus.toLowerCase();
-      return matchesQuery && matchesStatus;
-    }).toList();
-  }
-
-  List<double> _productSparkPoints(ProductItem p) {
-    final s = p.startingStock.toDouble().clamp(1.0, double.infinity);
-    final c = p.currentStock.toDouble().clamp(0.0, s);
-    final delta = s - c;
-    return [
-      s,
-      s - delta * 0.18,
-      s - delta * 0.42,
-      s - delta * 0.36,
-      s - delta * 0.78,
-      c,
-    ];
-  }
+  List<ProductItem> get _filteredProducts => CatalogMatcher.filter(
+        _products,
+        query: _searchQuery,
+        statusFilter: _selectedStatus,
+      );
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return Scaffold(
-      backgroundColor: widget.topOverlayInset > 0
-          ? Colors.transparent
-          : AppColors.canvas(isDark),
-      body: QuantixAmbientBackground(
-        isDark: isDark,
-        enabled: widget.topOverlayInset == 0,
-        child: RefreshIndicator(
+    return QuantixPageShell(
+      topOverlayInset: widget.topOverlayInset,
+      child: RefreshIndicator(
           onRefresh: () async {
             HapticFeedback.mediumImpact();
             await _loadProducts(forceRefresh: true);
@@ -264,25 +243,19 @@ class _StockCatalogScreenState extends State<StockCatalogScreen> {
             ],
           ),
         ),
-        ),
       ),
     );
   }
 
   Widget _buildProductCard(ProductItem product, bool isDark) {
-    QuantixBadgeTone tone = QuantixBadgeTone.positive;
-    Color statusColor = AppColors.successTone(isDark);
-    IconData trendIcon = Icons.trending_up_rounded;
-
-    if (product.currentStock <= 500) {
-      tone = QuantixBadgeTone.negative;
-      statusColor = AppColors.errorTone(isDark);
-      trendIcon = Icons.trending_down_rounded;
-    } else if (product.currentStock <= 2000) {
-      tone = QuantixBadgeTone.warning;
-      statusColor = AppColors.warningTone(isDark);
-      trendIcon = Icons.trending_flat_rounded;
-    }
+    final tier = product.tier;
+    final tone = stockTierBadgeTone(tier);
+    final statusColor = stockTierColor(tier, isDark);
+    final trendIcon = switch (tier) {
+      StockTier.critical => Icons.trending_down_rounded,
+      StockTier.low || StockTier.monitor => Icons.trending_flat_rounded,
+      StockTier.adequate => Icons.trending_up_rounded,
+    };
 
     return QuantixSurfaceCard(
       padding: const EdgeInsets.all(16),
@@ -357,8 +330,8 @@ class _StockCatalogScreenState extends State<StockCatalogScreen> {
               SizedBox(
                 width: 68,
                 child: QuantixSparkline(
-                  points: _productSparkPoints(product),
-                  color: product.currentStock <= 500
+                  points: product.buildTrajectoryPoints(),
+                  color: tier == StockTier.critical
                       ? AppColors.errorTone(isDark)
                       : AppColors.primary(isDark),
                   height: 30,
@@ -554,64 +527,13 @@ class _StockCatalogHeaderBlock extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 10),
-              SizedBox(
+              SearchPillField(
+                controller: searchController,
+                hintText: 'Search SKU (e.g. AZ - 100 mL, FM, Rx)...',
+                hasQuery: searchQuery.isNotEmpty,
+                onClear: onClearSearch,
                 height: 44,
-                child: TextField(
-                  controller: searchController,
-                  style: AppTypography.body(isDark, size: 13),
-                  decoration: InputDecoration(
-                    hintText: 'Search SKU (e.g. AZ - 100 mL, FM, Rx)...',
-                    hintStyle: AppTypography.body(
-                      isDark,
-                      size: 13,
-                      weight: FontWeight.w400,
-                      color: AppColors.textTertiary(isDark),
-                    ),
-                    prefixIcon: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: QuantixVectorIcon(
-                        kind: QuantixIconKind.search,
-                        size: 18,
-                        color: AppColors.textSecondary(isDark),
-                      ),
-                    ),
-                    suffixIcon: searchQuery.isNotEmpty
-                        ? IconButton(
-                            icon: Icon(
-                              Icons.clear_rounded,
-                              size: 18,
-                              color: AppColors.textSecondary(isDark),
-                            ),
-                            onPressed: onClearSearch,
-                          )
-                        : null,
-                    filled: true,
-                    fillColor: AppColors.glassFieldFill(isDark),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 10,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(999),
-                      borderSide: BorderSide(
-                        color: AppColors.glassRimSoft(isDark),
-                      ),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(999),
-                      borderSide: BorderSide(
-                        color: AppColors.glassRimSoft(isDark),
-                      ),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(999),
-                      borderSide: BorderSide(
-                        color: AppColors.primary(isDark),
-                        width: 1.5,
-                      ),
-                    ),
-                  ),
-                ),
+                compact: true,
               ),
             ],
           ),

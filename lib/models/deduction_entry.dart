@@ -6,6 +6,7 @@ class DeductionEntry {
   final int quantityDeducted;
   final String remainingBalance;
   final String operatorNotes;
+  final String idempotencyKey;
   final DateTime createdAt;
   bool isSynced;
 
@@ -17,6 +18,7 @@ class DeductionEntry {
     required this.quantityDeducted,
     required this.remainingBalance,
     this.operatorNotes = '',
+    this.idempotencyKey = '',
     DateTime? createdAt,
     this.isSynced = false,
   }) : createdAt = createdAt ?? DateTime.now();
@@ -30,6 +32,7 @@ class DeductionEntry {
       'quantityDeducted': quantityDeducted,
       'remainingBalance': remainingBalance,
       'operatorNotes': operatorNotes,
+      if (idempotencyKey.isNotEmpty) 'idempotencyKey': idempotencyKey,
       'createdAt': createdAt.toIso8601String(),
       'isSynced': isSynced,
     };
@@ -44,6 +47,7 @@ class DeductionEntry {
       quantityDeducted: int.tryParse(json['quantityDeducted']?.toString().replaceAll(',', '') ?? '0') ?? 0,
       remainingBalance: json['remainingBalance']?.toString() ?? '',
       operatorNotes: json['operatorNotes']?.toString() ?? '',
+      idempotencyKey: json['idempotencyKey']?.toString() ?? '',
       createdAt: json['createdAt'] != null ? DateTime.tryParse(json['createdAt']) : null,
       isSynced: json['isSynced'] == true,
     );

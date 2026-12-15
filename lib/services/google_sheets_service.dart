@@ -1,38 +1,41 @@
 import 'dart:convert';
-import 'dart:io' show Directory, File;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/deduction_entry.dart';
 import '../models/product_model.dart';
+import 'catalog_matcher.dart';
 
 class GoogleSheetsService {
   static const String spreadsheetId = '1PsnSG2QzWWaBf8V7nYXviUGqhH4crNPCNlk15m5hfFU';
-  static const String sheetUrl = 'https://docs.google.com/spreadsheets/d/$spreadsheetId/edit?gid=0#gid=0';
-  
-  static const String masterCsvUrl = 'https://docs.google.com/spreadsheets/d/$spreadsheetId/export?format=csv&gid=0';
-  static const String deductionCsvUrl = 'https://docs.google.com/spreadsheets/d/$spreadsheetId/export?format=csv&gid=975697915';
+  static const String trackerGid = '0';
+  static const String deductionGid = '975697915';
+  static const String sheetUrl =
+      'https://docs.google.com/spreadsheets/d/$spreadsheetId/edit?gid=$trackerGid#gid=$trackerGid';
+  static const String masterCsvUrl =
+      'https://docs.google.com/spreadsheets/d/$spreadsheetId/export?format=csv&gid=$trackerGid';
+  static const String deductionCsvUrl =
+      'https://docs.google.com/spreadsheets/d/$spreadsheetId/export?format=csv&gid=$deductionGid';
 
   static const String _prefKeyScriptUrl = 'apps_script_url';
   static const String _prefKeyLocalEntries = 'local_deduction_entries';
-  static const String _prefKeyThemeMode = 'app_theme_mode';
   static const String _prefKeyProducts = 'cached_products_list';
 
-  // Singleton instance
   static final GoogleSheetsService _instance = GoogleSheetsService._internal();
   factory GoogleSheetsService() => _instance;
   GoogleSheetsService._internal();
 
   final http.Client _httpClient = http.Client();
   String _appsScriptUrl = '';
-  String _themeMode = 'system';
   List<ProductItem> _cachedProducts = [];
   List<DeductionEntry> _localEntries = [];
   DateTime? _lastProductsSyncAt;
   DateTime? _lastProductsAttemptAt;
   int _fetchGeneration = 0;
   Future<List<ProductItem>>? _inflightProductsFetch;
-  Future<void> _fileWriteQueue = Future.value();
+  Future<void>? _initFuture;
+  String? _lastNetworkError;
+
   static const Duration _productsTtl = Duration(seconds: 60);
   static const Duration _retryCooldown = Duration(seconds: 20);
 
@@ -44,122 +47,53 @@ class GoogleSheetsService {
     ),
   );
 
+  final ValueNotifier<int> pendingCountNotifier = ValueNotifier<int>(0);
+
   String get appsScriptUrl => _appsScriptUrl;
-  String get themeMode => _themeMode;
   bool get hasScriptUrl => _appsScriptUrl.trim().isNotEmpty;
-  bool get isSheetConnected =>
-      connectionNotifier.value.status == SheetConnectionStatus.connected;
-  List<ProductItem> get cachedProducts => _cachedProducts.isNotEmpty ? _cachedProducts : ProductItem.defaultProducts;
+  List<ProductItem> get cachedProducts =>
+      _cachedProducts.isNotEmpty ? _cachedProducts : ProductItem.defaultProducts;
   List<DeductionEntry> get cachedEntries => List.unmodifiable(_localEntries);
-  int get pendingSyncCount => _localEntries.where((e) => !e.isSynced).length;
+  int get pendingSyncCount => pendingCountNotifier.value;
 
   SharedPreferences? _prefsInstance;
-  Future<SharedPreferences> get _prefs async => _prefsInstance ??= await SharedPreferences.getInstance();
+  Future<SharedPreferences> get _prefs async =>
+      _prefsInstance ??= await SharedPreferences.getInstance();
 
-  File? get _localFile {
-    if (kIsWeb) return null;
-    try {
-      final dir = Directory('/data/data/com.parvypharma.rda.rda_app/files');
-      if (!dir.existsSync()) dir.createSync(recursive: true);
-      return File('${dir.path}/app_cache.json');
-    } catch (_) {
-      return null;
-    }
-  }
+  /// Idempotent startup loader. Safe to await repeatedly.
+  Future<void> init() => _initFuture ??= _performInit();
 
-  Map<String, dynamic> _readFileCache() {
-    try {
-      final file = _localFile;
-      if (file != null && file.existsSync()) {
-        final content = file.readAsStringSync();
-        if (content.isNotEmpty) {
-          return jsonDecode(content) as Map<String, dynamic>;
-        }
-      }
-    } catch (e) {
-      debugPrint('File cache read error: $e');
-    }
-    return {};
-  }
-
-  void _writeFileCache(String key, dynamic value) {
-    _fileWriteQueue = _fileWriteQueue.then((_) async {
-      try {
-        final file = _localFile;
-        if (file != null) {
-          final map = _readFileCache();
-          map[key] = value;
-          await file.writeAsString(jsonEncode(map));
-        }
-      } catch (e) {
-        debugPrint('File cache write error: $e');
-      }
-    });
-  }
-
-  void _saveProductsCache() {
-    if (_cachedProducts.isNotEmpty) {
-      final jsonList = _cachedProducts.map((p) => p.toJson()).toList();
-      _writeFileCache(_prefKeyProducts, jsonList);
-    }
-  }
-
-  Future<void> saveThemeMode(String mode) async {
-    _themeMode = mode;
-    _writeFileCache(_prefKeyThemeMode, mode);
-    try {
-      final p = await _prefs;
-      await p.setString(_prefKeyThemeMode, mode);
-    } catch (_) {}
-  }
-
-  Future<void> init() async {
-    // 1. Read from instant file cache (synchronous, 0ms latency)
-    final fileCache = _readFileCache();
-    if (fileCache.containsKey(_prefKeyScriptUrl)) {
-      _appsScriptUrl = fileCache[_prefKeyScriptUrl] as String? ?? '';
-    }
-    if (fileCache.containsKey(_prefKeyThemeMode)) {
-      _themeMode = fileCache[_prefKeyThemeMode] as String? ?? 'system';
-    }
-    if (fileCache.containsKey(_prefKeyLocalEntries)) {
-      try {
-        final List<dynamic> list = fileCache[_prefKeyLocalEntries] as List<dynamic>? ?? [];
-        _localEntries = list.map((e) => DeductionEntry.fromJson(e)).toList();
-      } catch (_) {}
-    }
-    if (fileCache.containsKey(_prefKeyProducts)) {
-      try {
-        final List<dynamic> pList = fileCache[_prefKeyProducts] as List<dynamic>? ?? [];
-        if (pList.isNotEmpty) {
-          _cachedProducts = pList.map((e) => ProductItem.fromJson(e)).toList();
-        }
-      } catch (_) {}
-    }
-
-    // Fallback to pre-bundled 101 products immediately if cache is empty
-    if (_cachedProducts.isEmpty) {
-      _cachedProducts = ProductItem.defaultProducts;
-      _saveProductsCache();
-    }
-
-    // 2. Also sync from SharedPreferences
+  Future<void> _performInit() async {
     try {
       final p = await _prefs;
       final prefUrl = p.getString(_prefKeyScriptUrl);
       if (prefUrl != null && prefUrl.isNotEmpty) {
         _appsScriptUrl = prefUrl;
       }
-      final prefTheme = p.getString(_prefKeyThemeMode);
-      if (prefTheme != null && prefTheme.isNotEmpty) {
-        _themeMode = prefTheme;
+
+      final productsJson = p.getString(_prefKeyProducts);
+      if (productsJson != null && productsJson.isNotEmpty) {
+        final list = jsonDecode(productsJson) as List<dynamic>;
+        if (list.isNotEmpty) {
+          _cachedProducts = list.map((e) => ProductItem.fromJson(e)).toList();
+        }
       }
-      await _loadLocalEntries();
+
+      final entriesJson = p.getString(_prefKeyLocalEntries);
+      if (entriesJson != null && entriesJson.isNotEmpty) {
+        final list = jsonDecode(entriesJson) as List<dynamic>;
+        _localEntries = list.map((e) => DeductionEntry.fromJson(e)).toList();
+      }
     } catch (e) {
       debugPrint('Preferences init notice: $e');
     }
 
-    // Refresh connection status & catalog concurrently without blocking startup
+    if (_cachedProducts.isEmpty) {
+      _cachedProducts = ProductItem.defaultProducts;
+      await _saveProductsCache();
+    }
+    _syncPendingCount();
+
     checkSheetConnection().catchError((_) => connectionNotifier.value);
     fetchProducts(forceRefresh: true).catchError((e) {
       debugPrint('Background fetchProducts error: $e');
@@ -167,12 +101,43 @@ class GoogleSheetsService {
     });
   }
 
+  void _syncPendingCount() {
+    pendingCountNotifier.value = _localEntries.where((e) => !e.isSynced).length;
+  }
+
+  Future<void> _saveProductsCache() async {
+    if (_cachedProducts.isEmpty) return;
+    try {
+      final p = await _prefs;
+      await p.setString(
+        _prefKeyProducts,
+        jsonEncode(_cachedProducts.map((item) => item.toJson()).toList()),
+      );
+    } catch (e) {
+      debugPrint('Error saving products cache: $e');
+    }
+  }
+
+  Future<void> _saveLocalEntries() async {
+    _syncPendingCount();
+    try {
+      final p = await _prefs;
+      await p.setString(
+        _prefKeyLocalEntries,
+        jsonEncode(_localEntries.map((e) => e.toJson()).toList()),
+      );
+    } catch (e) {
+      debugPrint('Error saving local entries: $e');
+    }
+  }
+
   /// Checks whether the Google Sheet Apps Script endpoint is configured and reachable.
   Future<SheetConnectionState> checkSheetConnection() async {
+    await init();
     if (!hasScriptUrl) {
       final state = const SheetConnectionState(
         status: SheetConnectionStatus.notConfigured,
-        message: 'Google Sheet is not connected. Add your Apps Script URL in Settings.',
+        message: 'Google Sheet is not connected. Configure your Apps Script URL.',
       );
       connectionNotifier.value = state;
       return state;
@@ -190,71 +155,45 @@ class GoogleSheetsService {
           ? SheetConnectionStatus.connected
           : SheetConnectionStatus.disconnected,
       message: result['message']?.toString() ??
-          (isOk
-              ? 'Connected to Google Sheet'
-              : 'Unable to reach Google Sheet'),
+          (isOk ? 'Connected to Google Sheet' : 'Unable to reach Google Sheet'),
     );
     connectionNotifier.value = state;
     return state;
   }
 
-  Future<void> _loadLocalEntries() async {
-    try {
-      final p = await _prefs;
-      final jsonStr = p.getString(_prefKeyLocalEntries);
-      if (jsonStr != null && jsonStr.isNotEmpty) {
-        final List<dynamic> list = jsonDecode(jsonStr);
-        _localEntries = list.map((e) => DeductionEntry.fromJson(e)).toList();
-      }
-    } catch (e) {
-      debugPrint('Error loading local entries: $e');
-    }
-  }
-
-  Future<void> _saveLocalEntries() async {
-    final jsonList = _localEntries.map((e) => e.toJson()).toList();
-    _writeFileCache(_prefKeyLocalEntries, jsonList);
-    try {
-      final p = await _prefs;
-      await p.setString(_prefKeyLocalEntries, jsonEncode(jsonList));
-    } catch (e) {
-      debugPrint('Error saving local entries to prefs: $e');
-    }
-  }
-
   Future<void> saveAppsScriptUrl(String url) async {
+    await init();
     _appsScriptUrl = url.trim();
     _fetchGeneration++;
     _lastProductsSyncAt = null;
     _lastProductsAttemptAt = null;
-    _writeFileCache(_prefKeyScriptUrl, _appsScriptUrl);
     try {
       final p = await _prefs;
       await p.setString(_prefKeyScriptUrl, _appsScriptUrl);
     } catch (e) {
-      debugPrint('Error saving script URL to prefs: $e');
+      debugPrint('Error saving script URL: $e');
     }
     if (!hasScriptUrl) {
       connectionNotifier.value = const SheetConnectionState(
         status: SheetConnectionStatus.notConfigured,
-        message: 'Google Sheet is not connected. Add your Apps Script URL in Settings.',
+        message: 'Google Sheet is not connected. Configure your Apps Script URL.',
       );
     }
   }
 
-  /// Explicitly tests the Google Apps Script Web App URL
+  /// Explicitly tests the Google Apps Script Web App URL.
   Future<Map<String, dynamic>> testAppsScriptConnection(String url) async {
-    url = url.trim();
-    if (url.isEmpty) {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) {
       return {'success': false, 'message': 'Please enter a URL'};
     }
-    if (!url.startsWith('https://script.google.com/macros/s/')) {
+    if (!trimmed.startsWith('https://script.google.com/macros/s/')) {
       return {
         'success': false,
         'message': 'URL must start with https://script.google.com/macros/s/...'
       };
     }
-    if (!url.endsWith('/exec')) {
+    if (!trimmed.endsWith('/exec')) {
       return {
         'success': false,
         'message': 'URL must end with /exec (do not use /edit or /dev)'
@@ -262,53 +201,50 @@ class GoogleSheetsService {
     }
 
     try {
-      final uri = Uri.parse(url).replace(queryParameters: {'action': 'test'});
+      final uri = Uri.parse(trimmed).replace(queryParameters: {'action': 'test'});
       final response = await _httpClient.get(uri).timeout(const Duration(seconds: 10));
 
-      if (response.body.contains('accounts.google.com') ||
-          response.body.contains('ServiceLogin') ||
-          response.statusCode == 401 ||
-          response.statusCode == 403) {
-        return {
-          'success': false,
-          'message': 'Google Login required! In Apps Script, set "Who has access" to "Anyone".'
-        };
+      final authError = _checkAuthGate(response);
+      if (authError != null) {
+        connectionNotifier.value = SheetConnectionState(
+          status: SheetConnectionStatus.disconnected,
+          message: authError,
+        );
+        return {'success': false, 'message': authError};
       }
 
       if (response.statusCode >= 200 && response.statusCode < 400) {
-        try {
-          final data = jsonDecode(response.body);
-          if (data['status'] == 'success') {
-            final msg = data['message']?.toString() ?? 'Connected successfully to Google Sheets!';
-            connectionNotifier.value = SheetConnectionState(
-              status: SheetConnectionStatus.connected,
-              message: msg,
-            );
-            return {'success': true, 'message': msg};
-          } else {
-            final msg = 'Script error: ${data['message'] ?? response.body}';
-            connectionNotifier.value = SheetConnectionState(
-              status: SheetConnectionStatus.disconnected,
-              message: msg,
-            );
-            return {'success': false, 'message': msg};
-          }
-        } catch (_) {
-          final msg = 'Connected to Web App endpoint (HTTP ${response.statusCode})';
+        final decoded = _decodeScriptJson(response.body);
+        if (decoded == null) {
+          const msg = 'Unexpected non-JSON response from Web App endpoint';
+          connectionNotifier.value = const SheetConnectionState(
+            status: SheetConnectionStatus.disconnected,
+            message: msg,
+          );
+          return {'success': false, 'message': msg};
+        }
+        if (decoded['status'] == 'success') {
+          final msg = decoded['message']?.toString() ?? 'Connected to Google Sheets!';
           connectionNotifier.value = SheetConnectionState(
             status: SheetConnectionStatus.connected,
             message: msg,
           );
           return {'success': true, 'message': msg};
         }
-      } else {
-        final msg = 'Server returned HTTP ${response.statusCode}';
+        final msg = 'Script error: ${decoded['message'] ?? response.body}';
         connectionNotifier.value = SheetConnectionState(
           status: SheetConnectionStatus.disconnected,
           message: msg,
         );
         return {'success': false, 'message': msg};
       }
+
+      final msg = 'Server returned HTTP ${response.statusCode}';
+      connectionNotifier.value = SheetConnectionState(
+        status: SheetConnectionStatus.disconnected,
+        message: msg,
+      );
+      return {'success': false, 'message': msg};
     } catch (e) {
       final msg = 'Network error: $e';
       connectionNotifier.value = SheetConnectionState(
@@ -319,17 +255,15 @@ class GoogleSheetsService {
     }
   }
 
-  /// Fetches products from Google Sheet CSV or Apps Script API
-  /// Uses Stale-While-Revalidate: returns instantly if products are cached,
-  /// then refreshes in background without blocking UI.
+  /// Fetches products from Google Sheet CSV or Apps Script API (stale-while-revalidate).
   Future<List<ProductItem>> fetchProducts({bool forceRefresh = false}) async {
+    await init();
     final now = DateTime.now();
     final isFresh = _lastProductsSyncAt != null &&
         now.difference(_lastProductsSyncAt!) < _productsTtl;
     final inCooldown = _lastProductsAttemptAt != null &&
         now.difference(_lastProductsAttemptAt!) < _retryCooldown;
 
-    // Return immediately if cached; only trigger background refresh when TTL & retry cooldown allow
     if (!forceRefresh && _cachedProducts.isNotEmpty) {
       if (!isFresh && !inCooldown) {
         _revalidateProductsInBackground();
@@ -356,20 +290,22 @@ class GoogleSheetsService {
   Future<List<ProductItem>> _fetchProductsInternal(int generation) async {
     _lastProductsAttemptAt = DateTime.now();
     try {
-      // 1. Try Apps Script if configured
       if (hasScriptUrl) {
         try {
-          final uri = Uri.parse(_appsScriptUrl).replace(queryParameters: {'action': 'products'});
+          final uri =
+              Uri.parse(_appsScriptUrl).replace(queryParameters: {'action': 'products'});
           final response = await _httpClient.get(uri).timeout(const Duration(seconds: 10));
           if (response.statusCode == 200) {
-            final data = jsonDecode(response.body);
-            if (data['status'] == 'success' && data['products'] is List) {
-              final list = (data['products'] as List).map((e) => ProductItem.fromJson(e)).toList();
+            final data = _decodeScriptJson(response.body);
+            if (data != null && data['status'] == 'success' && data['products'] is List) {
+              final list = (data['products'] as List)
+                  .map((e) => ProductItem.fromJson(e))
+                  .toList();
               if (list.isNotEmpty) {
                 if (generation == _fetchGeneration) {
                   _cachedProducts = list;
                   _lastProductsSyncAt = DateTime.now();
-                  _saveProductsCache();
+                  await _saveProductsCache();
                 }
                 return _cachedProducts;
               }
@@ -380,9 +316,8 @@ class GoogleSheetsService {
         }
       }
 
-      // 2. Try Public CSV export (10s timeout)
-      final csvUri = Uri.parse(masterCsvUrl);
-      final response = await _httpClient.get(csvUri).timeout(const Duration(seconds: 10));
+      final response =
+          await _httpClient.get(Uri.parse(masterCsvUrl)).timeout(const Duration(seconds: 10));
       if (response.statusCode == 200) {
         final lines = const LineSplitter().convert(response.body);
         final parsed = _parseMasterTrackerCsv(lines);
@@ -390,7 +325,7 @@ class GoogleSheetsService {
           if (generation == _fetchGeneration) {
             _cachedProducts = parsed;
             _lastProductsSyncAt = DateTime.now();
-            _saveProductsCache();
+            await _saveProductsCache();
           }
           return _cachedProducts;
         }
@@ -399,10 +334,9 @@ class GoogleSheetsService {
       debugPrint('Error fetching products from Google Sheet: $e');
     }
 
-    // 3. Fallback to pre-loaded full product list
     if (_cachedProducts.isEmpty) {
       _cachedProducts = ProductItem.defaultProducts;
-      _saveProductsCache();
+      await _saveProductsCache();
     }
     return _cachedProducts;
   }
@@ -411,15 +345,20 @@ class GoogleSheetsService {
     if (_inflightProductsFetch != null) return;
     Future.microtask(() async {
       try {
-        final gen = _fetchGeneration;
-        final future = _fetchProductsInternal(gen);
+        final future = _fetchProductsInternal(_fetchGeneration);
         _inflightProductsFetch = future;
         await future;
-      } catch (_) {
+      } catch (e) {
+        debugPrint('Background product revalidation notice: $e');
       } finally {
         _inflightProductsFetch = null;
       }
     });
+  }
+
+  static int _parseSheetInt(String raw) {
+    final cleaned = raw.trim().replaceAll(',', '');
+    return int.tryParse(cleaned) ?? 0;
   }
 
   List<ProductItem> _parseMasterTrackerCsv(List<String> lines) {
@@ -432,7 +371,6 @@ class GoogleSheetsService {
         break;
       }
     }
-
     if (startRow == -1) return products;
 
     for (int i = startRow; i < lines.length; i++) {
@@ -441,47 +379,50 @@ class GoogleSheetsService {
 
       final cols = _parseCsvRow(line);
       if (cols.length >= 5) {
-        // First column might be leading comma from sheet formatting
-        int offset = 0;
-        if (cols[0].trim().isEmpty && cols.length > 5) {
-          offset = 1;
-        }
-
+        final offset = (cols[0].trim().isEmpty && cols.length > 5) ? 1 : 0;
         final name = cols[offset].trim();
         if (name.isNotEmpty && !name.toLowerCase().contains('product name')) {
-          final startStock = int.tryParse(cols[offset + 1].replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
-          final deducted = int.tryParse(cols[offset + 2].replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
-          final current = int.tryParse(cols[offset + 3].replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
-          final status = cols.length > offset + 4 ? cols[offset + 4].trim() : 'Adequate Stock';
-          final alert = cols.length > offset + 5 ? cols[offset + 5].trim() : 'In Stock';
+          final startStock = _parseSheetInt(cols[offset + 1]);
+          final deducted = _parseSheetInt(cols[offset + 2]);
+          final current = _parseSheetInt(cols[offset + 3]);
+          final status = cols.length > offset + 4 ? cols[offset + 4].trim() : '';
+          final alert = cols.length > offset + 5 ? cols[offset + 5].trim() : '';
 
-          products.add(ProductItem(
-            productName: name,
-            startingStock: startStock,
-            totalDeducted: deducted,
-            currentStock: current,
-            stockStatus: status,
-            shortageAlert: alert,
-          ));
+          if (status.isEmpty) {
+            products.add(ProductItem.fromStock(
+              productName: name,
+              startingStock: startStock,
+              totalDeducted: deducted,
+              currentStock: current,
+            ));
+          } else {
+            products.add(ProductItem(
+              productName: name,
+              startingStock: startStock,
+              totalDeducted: deducted,
+              currentStock: current,
+              stockStatus: status,
+              shortageAlert: alert.isNotEmpty ? alert : 'In Stock',
+            ));
+          }
         }
       }
     }
-
     return products;
   }
 
-  /// Fetches deduction logs from Google Sheet CSV or Apps Script
+  /// Fetches deduction logs from Google Sheet CSV (with local unsynced entries first).
   Future<List<DeductionEntry>> fetchRecentDeductions() async {
+    await init();
     final List<DeductionEntry> results = [];
 
     try {
-      final csvUri = Uri.parse(deductionCsvUrl);
-      final response = await _httpClient.get(csvUri).timeout(const Duration(seconds: 10));
+      final response =
+          await _httpClient.get(Uri.parse(deductionCsvUrl)).timeout(const Duration(seconds: 10));
       if (response.statusCode == 200) {
         final lines = const LineSplitter().convert(response.body);
         final parsed = _parseDeductionLogCsv(lines);
 
-        // Keep unsynced local entries at top; authoritative synced rows (with Sheet-detected date & balance) come from CSV
         results.addAll(_localEntries.where((e) => !e.isSynced));
         results.addAll(parsed);
         results.sort((a, b) => b.createdAt.compareTo(a.createdAt));
@@ -491,7 +432,6 @@ class GoogleSheetsService {
       debugPrint('Error fetching deduction log CSV: $e');
     }
 
-    // Offline fallback: return local entries
     results.addAll(_localEntries);
     results.sort((a, b) => b.createdAt.compareTo(a.createdAt));
     return results;
@@ -501,7 +441,6 @@ class GoogleSheetsService {
     final List<DeductionEntry> list = [];
     if (lines.length <= 1) return list;
 
-    // Header: Date,Batch ID,Product Name,Quantity Deducted,Remaining Balance,Operator / Notes
     for (int i = 1; i < lines.length; i++) {
       final line = lines[i].trim();
       if (line.isEmpty) continue;
@@ -511,7 +450,7 @@ class GoogleSheetsService {
         final date = cols[0].trim();
         final batchId = cols[1].trim();
         final prodName = cols[2].trim();
-        final qty = int.tryParse(cols[3].replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+        final qty = _parseSheetInt(cols[3]);
         final rem = cols.length > 4 ? cols[4].trim() : '';
         final notes = cols.length > 5 ? cols[5].trim() : '';
 
@@ -529,7 +468,6 @@ class GoogleSheetsService {
         }
       }
     }
-
     return list;
   }
 
@@ -541,7 +479,12 @@ class GoogleSheetsService {
     for (int i = 0; i < line.length; i++) {
       final char = line[i];
       if (char == '"') {
-        insideQuotes = !insideQuotes;
+        if (insideQuotes && i + 1 < line.length && line[i + 1] == '"') {
+          current.write('"');
+          i++;
+        } else {
+          insideQuotes = !insideQuotes;
+        }
       } else if (char == ',' && !insideQuotes) {
         result.add(current.toString());
         current.clear();
@@ -553,85 +496,59 @@ class GoogleSheetsService {
     return result;
   }
 
-  /// Records deduction: pushes batchId, productName, and quantityDeducted only
-  /// to Google Apps Script Web App if configured, otherwise queues safely locally.
-  /// Date and remaining balance are auto-detected/calculated by Google Sheets.
+  /// Records deduction using ONLY batchId, productName, and quantityDeducted
+  /// (plus optional operatorNotes). Date and Remaining Balance are auto-managed by Google Sheets.
   Future<Map<String, dynamic>> recordDeduction({
     required String batchId,
     required String productName,
     required int quantityDeducted,
     String operatorNotes = '',
+    String idempotencyKey = '',
   }) async {
-    final cleanName = productName.trim();
+    await init();
     final cleanBatch = batchId.trim().toUpperCase();
     final cleanNotes = operatorNotes.trim();
 
-    // 0. Strict Catalog Validation: Must match official 101 registered products
-    ProductItem? matchedItem;
-    final cleanQ = cleanName.toLowerCase();
-    final normQ = cleanQ.replaceAll(RegExp(r'[\s\-_/]'), '');
-    for (final p in cachedProducts) {
-      if (p.productName.toLowerCase() == cleanQ) {
-        matchedItem = p;
-        break;
-      }
-    }
-    if (matchedItem == null) {
-      for (final p in cachedProducts) {
-        final pNorm = p.productName.toLowerCase().replaceAll(RegExp(r'[\s\-_/]'), '');
-        if (pNorm == normQ || '${normQ}ml' == pNorm || '${normQ}l' == pNorm || '${normQ}mg' == pNorm) {
-          matchedItem = p;
-          break;
-        }
-      }
-    }
-    if (matchedItem == null) {
-      final volM = RegExp(r'\b(\d{2,5})\b').firstMatch(cleanQ);
-      final famM = RegExp(r'\b([a-zA-Z]{2,6})\b').firstMatch(cleanQ);
-      if (volM != null && famM != null) {
-        final vol = volM.group(1)!;
-        final fam = famM.group(1)!.toLowerCase();
-        for (final p in cachedProducts) {
-          final pLow = p.productName.toLowerCase();
-          final pFam = RegExp(r'\b([a-zA-Z]{2,6})\b').firstMatch(pLow);
-          final pVol = RegExp(r'\b(\d{2,5})\b').firstMatch(pLow);
-          if (pFam != null && pFam.group(1)!.toLowerCase() == fam &&
-              pVol != null && pVol.group(1) == vol) {
-            matchedItem = p;
-            break;
-          }
-        }
-      }
-    }
-    if (matchedItem == null) {
-      for (final p in cachedProducts) {
-        if (cleanName.toLowerCase().contains(p.productName.toLowerCase())) {
-          matchedItem = p;
-          break;
-        }
-      }
-    }
-
-    final matched = matchedItem ?? ProductItem(productName: '', startingStock: 0, currentStock: 0);
-
-    if (matched.productName.isEmpty) {
+    if (cleanBatch.isEmpty) {
       return {
         'success': false,
         'synced': false,
-        'message': 'Cannot record deduction: "$productName" is not in our registered 101 product catalog.',
+        'message': 'Batch ID is required.',
+      };
+    }
+    if (quantityDeducted <= 0) {
+      return {
+        'success': false,
+        'synced': false,
+        'message': 'Quantity must be greater than zero.',
+      };
+    }
+
+    final matched = CatalogMatcher.findBestMatch(cachedProducts, productName);
+    if (matched == null) {
+      return {
+        'success': false,
+        'synced': false,
+        'message': 'Cannot record deduction: "$productName" is not in the registered catalog.',
       };
     }
 
     final officialProductName = matched.productName;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final resolvedIdemp = idempotencyKey.trim().isNotEmpty
+        ? idempotencyKey.trim()
+        : 'idemp_${cleanBatch}_${quantityDeducted}_$nowMs';
 
-    // 0.1 Deduplication Lock: Prevent identical rapid duplicate deductions (within 20s)
-    final nowTime = DateTime.now().millisecondsSinceEpoch;
+    // Deduplication Lock: prevent identical rapid duplicate deductions within 20s
     final isDuplicate = _localEntries.any((e) {
+      if (resolvedIdemp.isNotEmpty && e.idempotencyKey == resolvedIdemp) {
+        return true;
+      }
       if (e.batchId.toUpperCase() == cleanBatch &&
           e.productName.toLowerCase() == officialProductName.toLowerCase() &&
           e.quantityDeducted == quantityDeducted) {
         final idTime = int.tryParse(e.id.replaceFirst('ded_', '')) ?? 0;
-        return (nowTime - idTime) < 20000;
+        return (nowMs - idTime) < 20000;
       }
       return false;
     });
@@ -641,38 +558,32 @@ class GoogleSheetsService {
         'success': false,
         'synced': false,
         'isDuplicate': true,
-        'message': 'Duplicate blocked: -$quantityDeducted units of $officialProductName ($cleanBatch) was already recorded moments ago.',
+        'message':
+            'Duplicate blocked: -$quantityDeducted units of $officialProductName ($cleanBatch) was already recorded moments ago.',
       };
     }
 
-    final entryId = 'ded_${DateTime.now().millisecondsSinceEpoch}';
     final newEntry = DeductionEntry(
-      id: entryId,
+      id: 'ded_$nowMs',
       date: '',
       batchId: cleanBatch,
       productName: officialProductName,
       quantityDeducted: quantityDeducted,
       remainingBalance: '',
       operatorNotes: cleanNotes,
+      idempotencyKey: resolvedIdemp,
       isSynced: false,
     );
 
-    // 2. Try sending to Apps Script if configured (batchId, productName, quantityDeducted only)
     if (hasScriptUrl) {
-      final payload = {
-        'batchId': cleanBatch,
-        'productName': officialProductName,
-        'quantityDeducted': quantityDeducted,
-        if (cleanNotes.isNotEmpty) 'operatorNotes': cleanNotes,
-      };
-
+      final payload = _buildDeductionPayload(newEntry);
       final sent = await _sendToAppsScript(payload);
       if (sent) {
         _fetchGeneration++;
         newEntry.isSynced = true;
         _localEntries.insert(0, newEntry);
         await _saveLocalEntries();
-        _updateLocalProductStock(officialProductName, quantityDeducted);
+        await _adjustLocalProductStock(officialProductName, -quantityDeducted);
         connectionNotifier.value = const SheetConnectionState(
           status: SheetConnectionStatus.connected,
           message: 'Connected to Google Sheet',
@@ -687,12 +598,11 @@ class GoogleSheetsService {
       }
     }
 
-    // 3. Fallback: Save in local storage
     _fetchGeneration++;
     newEntry.isSynced = false;
     _localEntries.insert(0, newEntry);
     await _saveLocalEntries();
-    _updateLocalProductStock(officialProductName, quantityDeducted);
+    await _adjustLocalProductStock(officialProductName, -quantityDeducted);
 
     connectionNotifier.value = SheetConnectionState(
       status: hasScriptUrl
@@ -700,70 +610,60 @@ class GoogleSheetsService {
           : SheetConnectionStatus.notConfigured,
       message: hasScriptUrl
           ? (_lastNetworkError ?? 'Could not reach Google Sheet')
-          : 'Google Sheet is not connected. Add your Apps Script URL in Settings.',
+          : 'Google Sheet is not connected. Configure your Apps Script URL.',
     );
 
     return {
       'success': true,
       'synced': false,
       'message': hasScriptUrl
-          ? 'Sheet not reachable — saved to offline queue. Tap "Sync Now" in Settings to retry.'
-          : 'Sheet not connected — saved locally! Configure Apps Script URL in Settings to sync.',
+          ? 'Sheet not reachable — saved to offline queue.'
+          : 'Sheet not connected — saved to offline queue.',
       'entry': newEntry,
     };
   }
 
-  /// Deletes a local entry and restores local inventory balance
+  Map<String, dynamic> _buildDeductionPayload(DeductionEntry entry) => {
+        'batchId': entry.batchId,
+        'productName': entry.productName,
+        'quantityDeducted': entry.quantityDeducted,
+        if (entry.operatorNotes.isNotEmpty) 'operatorNotes': entry.operatorNotes,
+        if (entry.idempotencyKey.isNotEmpty) 'idempotencyKey': entry.idempotencyKey,
+      };
+
+  /// Deletes a local entry and restores local inventory balance.
   Future<bool> deleteEntry(String entryId) async {
+    await init();
     final index = _localEntries.indexWhere((e) => e.id == entryId);
     if (index == -1) return false;
     final entry = _localEntries.removeAt(index);
     await _saveLocalEntries();
-
-    final pIndex = _cachedProducts.indexWhere(
-      (p) => p.productName.toLowerCase() == entry.productName.toLowerCase(),
-    );
-    if (pIndex != -1) {
-      final p = _cachedProducts[pIndex];
-      final newCurrent = p.currentStock + entry.quantityDeducted;
-      final newDeducted = (p.totalDeducted - entry.quantityDeducted).clamp(0, 999999);
-      _cachedProducts[pIndex] = ProductItem(
-        productName: p.productName,
-        startingStock: p.startingStock,
-        totalDeducted: newDeducted,
-        currentStock: newCurrent,
-        stockStatus: newCurrent <= 500 ? 'Critical Shortage' : (newCurrent <= 2000 ? 'Monitor Stock' : 'Adequate Stock'),
-        shortageAlert: newCurrent <= 500 ? 'Action: Urgent Reorder' : (newCurrent <= 2000 ? 'Prepare Order' : 'In Stock'),
-      );
-      _saveProductsCache();
-    }
+    await _adjustLocalProductStock(entry.productName, entry.quantityDeducted);
     return true;
   }
 
-  /// Purges entries with invalid uncataloged product names and rapid duplicate entries
+  /// Purges local entries whose product name is not in the registered catalog or
+  /// that share an identical idempotency key.
   Future<int> cleanInvalidAndDuplicateEntries() async {
-    final validProductNames = cachedProducts.map((p) => p.productName.toLowerCase()).toSet();
+    await init();
     final List<DeductionEntry> kept = [];
     final Set<String> seenKeys = {};
     int removedCount = 0;
 
     for (final entry in _localEntries) {
-      final isRecognized = validProductNames.contains(entry.productName.toLowerCase()) ||
-          cachedProducts.any((p) =>
-              p.productName.toLowerCase().replaceAll(RegExp(r'[\s\-_]'), '') ==
-              entry.productName.toLowerCase().replaceAll(RegExp(r'[\s\-_]'), ''));
-
-      if (!isRecognized) {
+      final matched = CatalogMatcher.findBestMatch(cachedProducts, entry.productName);
+      if (matched == null) {
         removedCount++;
         continue;
       }
 
-      final key = '${entry.date}_${entry.batchId.toUpperCase()}_${entry.productName.toLowerCase()}_${entry.quantityDeducted}';
-      if (seenKeys.contains(key)) {
-        removedCount++;
-        continue;
+      if (entry.idempotencyKey.isNotEmpty) {
+        if (seenKeys.contains(entry.idempotencyKey)) {
+          removedCount++;
+          continue;
+        }
+        seenKeys.add(entry.idempotencyKey);
       }
-      seenKeys.add(key);
       kept.add(entry);
     }
 
@@ -774,38 +674,55 @@ class GoogleSheetsService {
     return removedCount;
   }
 
-  String? _lastNetworkError;
-  String? get lastNetworkError => _lastNetworkError;
+  String? _checkAuthGate(http.Response response) {
+    if (response.body.contains('accounts.google.com') ||
+        response.body.contains('ServiceLogin') ||
+        response.statusCode == 401 ||
+        response.statusCode == 403) {
+      return 'Google Login required! In Apps Script, set "Who has access" to "Anyone".';
+    }
+    return null;
+  }
 
-  /// Sends deduction data to Google Apps Script using text/plain POST (CORS-safe)
-  /// and automatically falls back to GET with query parameters if needed.
+  Map<String, dynamic>? _decodeScriptJson(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<bool> _sendToAppsScript(Map<String, dynamic> payload) async {
     if (!hasScriptUrl) {
       _lastNetworkError = 'No Web App URL configured';
       return false;
     }
-
     _lastNetworkError = null;
 
     // Method 1: HTTP POST with text/plain (avoids CORS preflight in browsers)
     try {
-      final response = await _httpClient.post(
-        Uri.parse(_appsScriptUrl),
-        headers: {'Content-Type': 'text/plain;charset=utf-8'},
-        body: jsonEncode(payload),
-      ).timeout(const Duration(seconds: 12));
+      final response = await _httpClient
+          .post(
+            Uri.parse(_appsScriptUrl),
+            headers: {'Content-Type': 'text/plain;charset=utf-8'},
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 12));
 
-      if (response.body.contains('accounts.google.com') || response.body.contains('ServiceLogin')) {
-        _lastNetworkError = 'Google Login required! Set "Who has access" to "Anyone" in Apps Script.';
-      } else if (response.statusCode >= 200 && response.statusCode < 400) {
-        try {
-          final data = jsonDecode(response.body);
-          if (data['status'] == 'error') {
-            _lastNetworkError = data['message'] ?? 'Script error';
-          } else {
-            return true;
-          }
-        } catch (_) {
+      final authErr = _checkAuthGate(response);
+      if (authErr != null) {
+        _lastNetworkError = authErr;
+        return false;
+      }
+
+      if (response.statusCode >= 200 && response.statusCode < 400) {
+        final data = _decodeScriptJson(response.body);
+        if (data == null) {
+          _lastNetworkError = 'Unexpected non-JSON response from Web App';
+        } else if (data['status'] == 'error') {
+          _lastNetworkError = data['message']?.toString() ?? 'Script error';
+        } else {
           return true;
         }
       } else {
@@ -816,37 +733,41 @@ class GoogleSheetsService {
       debugPrint('Apps Script POST failed, trying GET fallback: $e');
     }
 
-    // Method 2: HTTP GET with query parameters (immune to browser CORS / preflight checks)
+    // Method 2: HTTP GET with query parameters (idempotencyKey prevents double-logging)
     try {
-      final queryParams = {
+      final queryParams = <String, String>{
         'action': 'record',
         'batchId': payload['batchId']?.toString() ?? '',
         'productName': payload['productName']?.toString() ?? '',
         'quantityDeducted': payload['quantityDeducted']?.toString() ?? '',
         if ((payload['operatorNotes']?.toString() ?? '').isNotEmpty)
           'operatorNotes': payload['operatorNotes'].toString(),
+        if ((payload['idempotencyKey']?.toString() ?? '').isNotEmpty)
+          'idempotencyKey': payload['idempotencyKey'].toString(),
       };
       final uri = Uri.parse(_appsScriptUrl).replace(queryParameters: queryParams);
       final response = await _httpClient.get(uri).timeout(const Duration(seconds: 12));
 
-      if (response.body.contains('accounts.google.com') || response.body.contains('ServiceLogin')) {
-        _lastNetworkError = 'Google Login required! Set "Who has access" to "Anyone" in Apps Script.';
+      final authErr = _checkAuthGate(response);
+      if (authErr != null) {
+        _lastNetworkError = authErr;
         return false;
       }
 
       if (response.statusCode >= 200 && response.statusCode < 400) {
-        try {
-          final data = jsonDecode(response.body);
-          if (data['status'] == 'error') {
-            _lastNetworkError = data['message'] ?? 'Script error';
-            return false;
-          }
-        } catch (_) {}
+        final data = _decodeScriptJson(response.body);
+        if (data == null) {
+          _lastNetworkError = 'Unexpected non-JSON response from Web App';
+          return false;
+        }
+        if (data['status'] == 'error') {
+          _lastNetworkError = data['message']?.toString() ?? 'Script error';
+          return false;
+        }
         _lastNetworkError = null;
         return true;
-      } else {
-        _lastNetworkError = 'Server returned HTTP ${response.statusCode}';
       }
+      _lastNetworkError = 'Server returned HTTP ${response.statusCode}';
     } catch (e) {
       _lastNetworkError = 'GET error: $e';
       debugPrint('Apps Script GET fallback failed: $e');
@@ -855,46 +776,42 @@ class GoogleSheetsService {
     return false;
   }
 
-  void _updateLocalProductStock(String productName, int quantityDeducted) {
+  Future<void> _adjustLocalProductStock(String productName, int delta) async {
     final index = _cachedProducts.indexWhere(
       (p) => p.productName.toLowerCase() == productName.toLowerCase(),
     );
-    if (index != -1) {
-      final old = _cachedProducts[index];
-      final newCurrent = (old.currentStock - quantityDeducted).clamp(0, 999999);
-      final newDeducted = old.totalDeducted + quantityDeducted;
-      _cachedProducts[index] = ProductItem(
-        productName: old.productName,
-        startingStock: old.startingStock,
-        totalDeducted: newDeducted,
-        currentStock: newCurrent,
-        stockStatus: newCurrent <= 500 ? 'Critical Shortage' : (newCurrent <= 2000 ? 'Monitor Stock' : 'Adequate Stock'),
-        shortageAlert: newCurrent <= 500 ? 'Action: Urgent Reorder' : (newCurrent <= 2000 ? 'Prepare Order' : 'In Stock'),
-      );
-    }
+    if (index == -1) return;
+
+    final old = _cachedProducts[index];
+    final newCurrent = (old.currentStock + delta).clamp(0, 999999);
+    final newDeducted = (old.totalDeducted - delta).clamp(0, 999999);
+    _cachedProducts[index] = ProductItem.fromStock(
+      productName: old.productName,
+      startingStock: old.startingStock,
+      totalDeducted: newDeducted,
+      currentStock: newCurrent,
+    );
+    await _saveProductsCache();
   }
 
-  /// Retries syncing any un-synced entries and returns detailed result
+  /// Retries syncing any un-synced entries and returns detailed result.
   Future<SyncResult> syncPendingEntries() async {
+    await init();
     final pending = _localEntries.where((e) => !e.isSynced).toList();
     if (!hasScriptUrl) {
-      return SyncResult(syncedCount: 0, totalCount: pending.length, errorMessage: 'No Web App URL configured');
+      return SyncResult(
+        syncedCount: 0,
+        totalCount: pending.length,
+        errorMessage: 'No Web App URL configured',
+      );
     }
     if (pending.isEmpty) {
       return SyncResult(syncedCount: 0, totalCount: 0);
     }
 
     int syncedCount = 0;
-
     for (final entry in pending) {
-      final payload = {
-        'batchId': entry.batchId,
-        'productName': entry.productName,
-        'quantityDeducted': entry.quantityDeducted,
-        if (entry.operatorNotes.isNotEmpty) 'operatorNotes': entry.operatorNotes,
-      };
-
-      final sent = await _sendToAppsScript(payload);
+      final sent = await _sendToAppsScript(_buildDeductionPayload(entry));
       if (sent) {
         entry.isSynced = true;
         syncedCount++;
@@ -923,8 +840,6 @@ class GoogleSheetsService {
       errorMessage: syncedCount == pending.length ? null : _lastNetworkError,
     );
   }
-
-  List<DeductionEntry> get pendingEntries => _localEntries.where((e) => !e.isSynced).toList();
 }
 
 enum SheetConnectionStatus {

@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 import uuid
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 from schemas.orchestration_schemas import (
     ConfirmationToken,
     DecisionOutcome,
@@ -46,11 +46,7 @@ class DecisionEngine:
         **kwargs: Any,
     ) -> ConfirmationToken:
         """Issue a parameter-bound, single-use confirmation token valid for 300s."""
-        user_id = kwargs.get("user_id", user_id)
-        request_id = kwargs.get("request_id", request_id or f"req_{int(time.time()*1000)}")
-        product_name = kwargs.get("product_name", product_name)
-        batch_id = kwargs.get("batch_id", batch_id)
-        quantity = kwargs.get("quantity", quantity)
+        request_id = request_id or f"req_{int(time.time()*1000)}"
 
         token_id = f"CONF-{uuid.uuid4().hex[:10].upper()}"
         expires_at = time.time() + self.ttl_seconds
@@ -142,6 +138,11 @@ class DecisionEngine:
 
         self.consume_confirmation_token(token_id)
         return True, "Confirmation verified successfully."
+
+    def get_token(self, token_id: str) -> Optional[ConfirmationToken]:
+        """Thread-safe lookup for a previously issued confirmation token."""
+        with self._lock:
+            return self._tokens.get(token_id)
 
     def get_latest_pending_token_for_user(self, user_id: str) -> Optional[ConfirmationToken]:
         """Retrieve the most recent unexpired, unused token for this user."""

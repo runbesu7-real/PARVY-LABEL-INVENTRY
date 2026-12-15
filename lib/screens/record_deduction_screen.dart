@@ -2,10 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/product_model.dart';
 import '../services/google_sheets_service.dart';
-import '../widgets/product_search_dialog.dart';
-import '../widgets/telegram_widgets.dart';
-import '../widgets/quantix_ui.dart';
+import '../theme/app_navigation.dart';
 import '../theme/app_theme.dart';
+import '../utils/formatters.dart';
+import '../widgets/app_chrome_widgets.dart';
+import '../widgets/product_search_dialog.dart';
+import '../widgets/quantix_ui.dart';
+import '../widgets/telegram_widgets.dart';
 
 class RecordDeductionScreen extends StatefulWidget {
   final Function(int)? onNavigateToTab;
@@ -35,13 +38,13 @@ class _RecordDeductionScreenState extends State<RecordDeductionScreen> {
   ProductItem? _selectedProduct;
   bool _isLoading = false;
 
-  final List<String> _quickBatchPrefixes = [
+  final List<String> _quickBatchPrefixes = const [
     'AZ-',
     'FM-',
     'LD-',
     'TZ-',
     'VS-',
-    'LB-',
+    'LL-',
   ];
 
   @override
@@ -325,7 +328,7 @@ class _RecordDeductionScreenState extends State<RecordDeductionScreen> {
                       child: TelegramBouncyButton(
                         onPressed: () {
                           Navigator.pop(ctx);
-                          widget.onNavigateToTab!(isSynced ? 1 : 4);
+                          widget.onNavigateToTab!(isSynced ? AppTab.log : AppTab.settings);
                         },
                         height: 46,
                         borderRadius: 12,
@@ -389,24 +392,6 @@ class _RecordDeductionScreenState extends State<RecordDeductionScreen> {
     );
   }
 
-  String _formatStock(int val) {
-    final s = val.toString();
-    return s.replaceAllMapped(
-      RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
-      (m) => '${m[1]},',
-    );
-  }
-
-  List<double> _buildSkuTrajectory(ProductItem p, int typedQty) {
-    final start = p.startingStock.toDouble().clamp(1.0, double.infinity);
-    final cur = p.currentStock.toDouble().clamp(0.0, start);
-    final mid1 = start - (start - cur) * 0.25;
-    final mid2 = start - (start - cur) * 0.55;
-    final mid3 = start - (start - cur) * 0.80;
-    final projected = (cur - typedQty).clamp(0.0, start);
-    return [start, mid1, mid2, mid3, cur, projected];
-  }
-
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -453,91 +438,12 @@ class _RecordDeductionScreenState extends State<RecordDeductionScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                        // Warning Banner when Sheet Disconnected (omit duplicate synced line)
-                        ValueListenableBuilder<SheetConnectionState>(
-                          valueListenable:
-                              GoogleSheetsService().connectionNotifier,
-                          builder: (context, connState, _) {
-                            if (!connState.isWarning) {
-                              return const SizedBox.shrink();
-                            }
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 14),
-                              child: Container(
-                                width: double.infinity,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 10,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: AppColors.warningSoft(isDark)
-                                      .withValues(alpha: isDark ? 0.85 : 0.92),
-                                  borderRadius: BorderRadius.circular(20),
-                                  border: Border.all(
-                                    color: AppColors.warningTone(isDark)
-                                        .withValues(alpha: 0.4),
+                                if (widget.topOverlayInset == 0)
+                                  SheetDisconnectedBanner(
+                                    padding: const EdgeInsets.only(bottom: 14),
+                                    onOpenSettings: () => widget.onNavigateToTab
+                                        ?.call(AppTab.settings),
                                   ),
-                                ),
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      Icons.warning_amber_rounded,
-                                      size: 18,
-                                      color: AppColors.warningTone(isDark),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        connState.status ==
-                                                SheetConnectionStatus
-                                                    .notConfigured
-                                            ? 'Google Sheet is not connected. Deductions will only be saved locally.'
-                                            : 'Sheet disconnected: ${connState.message}',
-                                        style: AppTypography.label(
-                                          isDark,
-                                          size: 11.5,
-                                          weight: FontWeight.w600,
-                                          color: AppColors.textPrimary(isDark),
-                                        ),
-                                      ),
-                                    ),
-                                    if (widget.onNavigateToTab != null) ...[
-                                      const SizedBox(width: 8),
-                                      InkWell(
-                                        onTap: () =>
-                                            widget.onNavigateToTab!(4),
-                                        borderRadius:
-                                            BorderRadius.circular(999),
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 10,
-                                            vertical: 5,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: AppColors.warningTone(isDark)
-                                                .withValues(alpha: 0.16),
-                                            borderRadius:
-                                                BorderRadius.circular(999),
-                                          ),
-                                          child: Text(
-                                            'Connect',
-                                            style: AppTypography.label(
-                                              isDark,
-                                              size: 11,
-                                              weight: FontWeight.w700,
-                                              color:
-                                                  AppColors.warningTone(isDark),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                            );
-                          },
-                        ),
                                 QuantixGradientText(
                                   'Record Deduction',
                                   isDark: isDark,
@@ -766,7 +672,6 @@ class _RecordDeductionScreenState extends State<RecordDeductionScreen> {
                           const SizedBox(height: 12),
                           _buildSelectedSkuPreviewCard(
                             _selectedProduct!,
-                            qtyTyped,
                             isDark,
                           ),
                         ],
@@ -902,18 +807,13 @@ class _RecordDeductionScreenState extends State<RecordDeductionScreen> {
 
   Widget _buildSelectedSkuPreviewCard(
     ProductItem product,
-    int qtyTyped,
     bool isDark,
   ) {
-    final isLow = product.currentStock <= 500;
-    final isMid = product.currentStock <= 2000;
-    final tone = isLow
-        ? QuantixBadgeTone.negative
-        : (isMid ? QuantixBadgeTone.warning : QuantixBadgeTone.positive);
-    final chartColor = isLow
-        ? AppColors.errorTone(isDark)
-        : AppColors.primary(isDark);
-    final projected = (product.currentStock - qtyTyped).clamp(0, 9999999);
+    final tier = product.tier;
+    final tone = stockTierBadgeTone(tier);
+    final isLow = tier == StockTier.critical;
+    final chartColor =
+        isLow ? AppColors.errorTone(isDark) : AppColors.primary(isDark);
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 240),
@@ -934,7 +834,7 @@ class _RecordDeductionScreenState extends State<RecordDeductionScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Available Balance',
+                      'Available Stock',
                       style: AppTypography.label(
                         isDark,
                         size: 11,
@@ -943,10 +843,8 @@ class _RecordDeductionScreenState extends State<RecordDeductionScreen> {
                     ),
                     const SizedBox(height: 2),
                     QuantixSplitMetric(
-                      primaryText: _formatStock(product.currentStock),
-                      secondaryText: qtyTyped > 0
-                          ? '  →  ${_formatStock(projected)} units'
-                          : ' units',
+                      primaryText: AppFormatters.formatInt(product.currentStock),
+                      secondaryText: ' units',
                       fontSize: 21,
                       isDark: isDark,
                     ),
@@ -965,7 +863,7 @@ class _RecordDeductionScreenState extends State<RecordDeductionScreen> {
           ),
           const SizedBox(height: 8),
           QuantixSparkline(
-            points: _buildSkuTrajectory(product, qtyTyped),
+            points: product.buildTrajectoryPoints(),
             color: chartColor,
             height: 38,
           ),

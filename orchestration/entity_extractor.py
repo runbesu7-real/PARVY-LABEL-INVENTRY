@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from typing import Any, Dict, List, Optional
+from inventory_catalog import FAMILY_PREFIX_PATTERNS, match_catalog_sku
 from schemas.orchestration_schemas import ExtractedEntities, IntentType
 from sheets_bridge import GoogleSheetsBridge
 
@@ -30,7 +31,6 @@ class EntityExtractor:
         """Extract inventory entities from text. Never guess missing required fields."""
         clean = text.strip()
         clean_lower = clean.lower()
-        clean_compact = re.sub(r"[^a-z0-9]", "", clean_lower)
         catalog = self.sheets.fetch_live_catalog()
 
         entities = ExtractedEntities(raw_entities={"original_text": text})
@@ -45,12 +45,12 @@ class EntityExtractor:
                 entities.confirmation_token = token_match.group(1).upper()
 
         # 2. Extract Product Name via Master Catalog Matcher FIRST
-        matched_prod = self._match_catalog_sku(clean_lower, catalog)
+        matched_prod = match_catalog_sku(clean_lower, catalog)
         if matched_prod:
             entities.product_name = matched_prod["name"]
         else:
             # Check if text contains an SKU family prefix (e.g. "L15", "FM", "Rx", "TZ")
-            for pfx in ["l 15", "l15", "fm", "rx", "bs", "az", "hz", "cg", "pp", "bht", "im", "lq", "lk", "lt", "ld", "nb", "lv", "tm", "vs", "zd", "nd", "bh", "eq", "ll", "onl", "tz"]:
+            for pfx in FAMILY_PREFIX_PATTERNS:
                 # Match standalone word or prefix followed by separator/digit (never substring of another word like 'health')
                 pattern = rf"\b{re.escape(pfx)}(?:\b|\s*[-_0-9])"
                 if re.search(pattern, clean_lower):
@@ -95,13 +95,7 @@ class EntityExtractor:
                 fam = (seg_fam.upper() if seg_fam else effective_fam) or ""
                 vol = int(seg_vol)
                 qty = int(seg_qty)
-                matched_seg = None
-                for p in catalog:
-                    p_lower = p["name"].lower()
-                    p_fam = p["name"].split("-")[0].strip().upper()
-                    if fam and p_fam == fam and f"{vol}" in p_lower:
-                        matched_seg = p
-                        break
+                matched_seg = match_catalog_sku(f"{fam} {vol}", catalog) if fam else None
                 multi_items.append({
                     "family": fam,
                     "volume": vol,
@@ -120,13 +114,10 @@ class EntityExtractor:
             fam = (seg_fam.upper() if seg_fam else effective_fam) or ""
             vol = int(seg_vol)
             qty = int(seg_qty)
-            for p in catalog:
-                p_lower = p["name"].lower()
-                p_fam = p["name"].split("-")[0].strip().upper()
-                if fam and p_fam == fam and f"{vol}" in p_lower:
-                    entities.product_name = p["name"]
-                    entities.quantity = qty
-                    break
+            matched_single = match_catalog_sku(f"{fam} {vol}", catalog) if fam else None
+            if matched_single:
+                entities.product_name = matched_single["name"]
+                entities.quantity = qty
         elif context_multi_items and intent in (IntentType.PROPOSED_DEDUCTION, IntentType.INVENTORY_UPDATE):
             entities.raw_entities["multi_items"] = context_multi_items
             valid_items = [it for it in context_multi_items if it.get("found")]
@@ -186,36 +177,3 @@ class EntityExtractor:
                 entities.missing_fields.append("quantity")
 
         return entities
-
-    def _match_catalog_sku(self, clean: str, catalog: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-        """Precision SKU matcher against catalog, preventing false positives."""
-        clean_compact = re.sub(r"[^a-z0-9]", "", clean)
-
-        # 1. Exact full name match
-        for p in sorted(catalog, key=lambda x: len(x["name"]), reverse=True):
-            if p["name"].lower() in clean:
-                return p
-
-        # 2. Tokenized prefix + spec matching
-        sorted_catalog = sorted(catalog, key=lambda x: len(x["name"]), reverse=True)
-        for p in sorted_catalog:
-            parts = p["name"].split("-")
-            prefix = re.sub(r"[^a-z0-9]", "", parts[0].lower())
-            spec = parts[1].lower() if len(parts) > 1 else ""
-            spec_tokens = re.findall(r"[0-9]+|[a-z]+", spec)
-            spec_tokens = [t for t in spec_tokens if t not in ["ml", "l"]]
-            if prefix and (prefix in clean_compact or clean_compact.startswith(prefix)):
-                if spec_tokens and all(tok in clean_compact for tok in spec_tokens):
-                    return p
-
-        # 3. Packaging matches
-        for p in catalog:
-            p_name = p["name"].lower()
-            if "picture" in p_name or "box" in p_name:
-                parts = re.findall(r"[a-z0-9]+", p_name)
-                if parts:
-                    prefix = parts[0]
-                    if re.search(rf"\b{re.escape(prefix)}\b", clean) and any(kw in clean for kw in ["picture", "label", "box"]):
-                        return p
-
-        return None

@@ -4,7 +4,7 @@
  * Target Spreadsheet ID: 1PsnSG2QzWWaBf8V7nYXviUGqhH4crNPCNlk15m5hfFU
  * 
  * STRICT SECURITY & PERMISSION POLICY:
- * 1. READ ACCESS ONLY to 'Label Inventory Tracker' and 'ANALYSIS' sheets.
+ * 1. READ ACCESS ONLY to 'Label Inventory Tracker'.
  * 2. WRITE ACCESS ONLY to 'Batch Deduction Log' via recordDeduction().
  * 3. NO OTHER WRITES: All requests attempting to alter sheet structure, headers,
  *    formulas, permissions, or any other sheets are strictly rejected.
@@ -40,7 +40,7 @@ function getDeductionSheet(ss) {
         return sheets[i];
       }
     }
-    sheet = sheets[0];
+    throw new Error("Target sheet '" + DEDUCTION_SHEET_NAME + "' (GID " + DEDUCTION_SHEET_GID + ") not found.");
   }
   return sheet;
 }

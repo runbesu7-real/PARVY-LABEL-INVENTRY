@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 
@@ -6,7 +8,6 @@ class TelegramBouncyButton extends StatefulWidget {
   final VoidCallback? onPressed;
   final Widget child;
   final Color backgroundColor;
-  final Color foregroundColor;
   final double height;
   final double borderRadius;
   final bool isLoading;
@@ -17,7 +18,6 @@ class TelegramBouncyButton extends StatefulWidget {
     required this.onPressed,
     required this.child,
     this.backgroundColor = AppColors.primaryLight,
-    this.foregroundColor = Colors.white,
     this.height = 48,
     this.borderRadius = 12,
     this.isLoading = false,
@@ -267,6 +267,7 @@ class _TelegramToastWidgetState extends State<_TelegramToastWidget>
   late AnimationController _controller;
   late Animation<Offset> _offsetAnimation;
   late Animation<double> _fadeAnimation;
+  Timer? _dismissTimer;
 
   @override
   void initState() {
@@ -291,16 +292,16 @@ class _TelegramToastWidgetState extends State<_TelegramToastWidget>
 
     _controller.forward();
 
-    Future.delayed(widget.duration, () async {
-      if (mounted) {
-        await _controller.reverse();
-        widget.onDismissed();
-      }
+    _dismissTimer = Timer(widget.duration, () async {
+      if (!mounted) return;
+      await _controller.reverse();
+      if (mounted) widget.onDismissed();
     });
   }
 
   @override
   void dispose() {
+    _dismissTimer?.cancel();
     _controller.dispose();
     super.dispose();
   }

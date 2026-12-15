@@ -21,6 +21,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
 
+from inventory_catalog import load_master_catalog, match_catalog_sku
+
 logger = logging.getLogger("sheets_bridge")
 
 DEFAULT_SPREADSHEET_ID = "1PsnSG2QzWWaBf8V7nYXviUGqhH4crNPCNlk15m5hfFU"
@@ -188,60 +190,11 @@ class GoogleSheetsBridge:
     def get_product_stock(self, sku_query: str) -> Dict[str, Any]:
         """Query real-time stock balance for a product from the live Google Sheet."""
         catalog = self.fetch_live_catalog()
-        clean = sku_query.strip().lower()
-        if not clean:
+        if not (sku_query or "").strip():
             return {"found": False, "message": "No product query provided."}
-
-        # 1. Exact match (case-insensitive)
-        for p in catalog:
-            if p["name"].lower() == clean:
-                return {"found": True, **p}
-
-        # 2. Normalized match (ignoring spaces, hyphens, and slashes)
-        def norm(s: str) -> str:
-            return re.sub(r"[\s\-_/]", "", s.lower())
-
-        norm_q = norm(clean)
-        for p in catalog:
-            if norm(p["name"]) == norm_q:
-                return {"found": True, **p}
-
-        # 3. Handle queries without unit (e.g., 'fm 250' -> 'fm250' matching 'fm250ml')
-        for p in catalog:
-            p_norm = norm(p["name"])
-            if norm_q + "ml" == p_norm or norm_q + "l" == p_norm or norm_q + "mg" == p_norm:
-                return {"found": True, **p}
-
-        # 4. Family prefix + Volume extraction match (e.g. 'fm 250' -> family: 'fm', vol: '250')
-        vol_match = re.search(r"\b(\d{2,5})\b", clean)
-        family_match = re.search(r"\b([a-zA-Z]{2,6})\b", clean)
-        if vol_match and family_match:
-            vol = vol_match.group(1)
-            fam = family_match.group(1).lower()
-            for p in catalog:
-                p_lower = p["name"].lower()
-                p_fam = re.search(r"\b([a-zA-Z]{2,6})\b", p_lower)
-                p_vol = re.search(r"\b(\d{2,5})\b", p_lower)
-                if p_fam and p_fam.group(1).lower() == fam and p_vol and p_vol.group(1) == vol:
-                    return {"found": True, **p}
-
-        # 5. Descriptive variant match (e.g. 'fm pictures', 'rx pictures')
-        if "picture" in clean or "pic" in clean:
-            for p in catalog:
-                p_lower = p["name"].lower()
-                if family_match and p_lower.startswith(family_match.group(1).lower()) and "picture" in p_lower:
-                    return {"found": True, **p}
-
-        # 6. Normalized Substring match (with volume safety check)
-        for p in catalog:
-            p_norm = norm(p["name"])
-            if norm_q in p_norm:
-                if vol_match:
-                    p_vol = re.search(r"\b(\d{2,5})\b", p["name"])
-                    if p_vol and p_vol.group(1) != vol_match.group(1):
-                        continue
-                return {"found": True, **p}
-
+        matched = match_catalog_sku(sku_query, catalog)
+        if matched:
+            return {"found": True, **matched}
         return {"found": False, "message": f"SKU '{sku_query}' not recognized in live catalog."}
 
     def get_shortages(self) -> Dict[str, Any]:
@@ -326,9 +279,16 @@ class GoogleSheetsBridge:
         batch_id: str,
         quantity: int,
         operator_notes: str = "",
+        idempotency_key: str = "",
     ) -> Dict[str, Any]:
         """Send deduction row (batchId, productName, quantityDeducted only) to Google Apps Script Web App."""
-        clean_batch = re.sub(r"[^A-Za-z0-9\-]", "", batch_id).strip().upper() or "BATCH-01"
+        clean_batch = re.sub(r"[^A-Za-z0-9\-]", "", batch_id).strip().upper()
+        if not clean_batch:
+            return {
+                "success": False,
+                "synced": False,
+                "message": "Batch ID is required and cannot be empty.",
+            }
 
         payload: Dict[str, Any] = {
             "action": "record",
@@ -338,6 +298,8 @@ class GoogleSheetsBridge:
         }
         if operator_notes.strip():
             payload["operatorNotes"] = operator_notes.strip()
+        if idempotency_key.strip():
+            payload["idempotencyKey"] = idempotency_key.strip()
 
         # If Apps Script URL is configured, execute live HTTP POST
         if self.apps_script_url and self.apps_script_url.startswith("https://script.google.com/macros/s/"):
@@ -355,19 +317,24 @@ class GoogleSheetsBridge:
 
                 # Invalidate cached catalog so next read reflects newly subtracted stock
                 self._last_catalog_fetch = 0
+                ok = res_json.get("status") == "success"
                 return {
-                    "success": res_json.get("status") == "success",
-                    "synced": True,
-                    "message": "Deduction logged directly to Google Sheet!",
+                    "success": ok,
+                    "synced": ok,
+                    "message": res_json.get("message") or (
+                        "Deduction logged directly to Google Sheet!"
+                        if ok
+                        else "Google Apps Script rejected deduction."
+                    ),
                     "entry": payload,
                     "googleResponse": res_json,
                 }
             except Exception as e:
                 logger.error("Error posting deduction to Apps Script: %s", e)
                 return {
-                    "success": True,
+                    "success": False,
                     "synced": False,
-                    "message": f"Queued locally (Apps Script unreachable: {e})",
+                    "message": f"Apps Script sync failed: {e}",
                     "entry": payload,
                 }
 
@@ -385,16 +352,4 @@ class GoogleSheetsBridge:
 
     def _get_fallback_catalog(self) -> List[Dict[str, Any]]:
         """Embedded fallback in case network connection to Google Sheet is temporarily lost."""
-        cat_file = os.path.join(os.path.dirname(__file__), "catalog.json")
-        if os.path.exists(cat_file):
-            try:
-                with open(cat_file, "r", encoding="utf-8") as f:
-                    return json.load(f)
-            except Exception:
-                pass
-        return [
-            {"name": "Rx - 500mL", "starting": 450, "deducted": 0, "current": 450, "status": "Critical Shortage", "alert": "Action: Urgent Reorder"},
-            {"name": "HZ - 5000 mL", "starting": 1000, "deducted": 0, "current": 1000, "status": "Low Stock", "alert": "Action: Reorder Soon"},
-            {"name": "IM - 500 mL", "starting": 1250, "deducted": 0, "current": 1250, "status": "Monitor Stock", "alert": "Prepare Order"},
-            {"name": "FM - 250 mL", "starting": 8700, "deducted": 1050, "current": 7650, "status": "Adequate Stock", "alert": "In Stock"},
-        ]
+        return load_master_catalog()

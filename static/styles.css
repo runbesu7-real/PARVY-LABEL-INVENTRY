@@ -144,12 +144,6 @@ body {
   color: var(--warning);
 }
 
-.pill.danger {
-  background: var(--danger-soft);
-  border-color: #fca5a5;
-  color: var(--danger);
-}
-
 .dot {
   width: 8px;
   height: 8px;
@@ -607,22 +601,6 @@ tbody tr:last-child td {
   text-align: center;
   color: var(--text-muted);
   font-size: 14px;
-}
-
-.spinner {
-  width: 16px;
-  height: 16px;
-  border: 2px solid currentColor;
-  border-right-color: transparent;
-  border-radius: 50%;
-  display: inline-block;
-  animation: spin 700ms linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .agent-chat-log {

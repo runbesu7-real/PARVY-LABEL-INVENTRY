@@ -183,7 +183,7 @@ class AgentOrchestrator:
             if entities.is_confirmation:
                 explicit_tok = intake.confirmation_token or entities.confirmation_token
                 if explicit_tok:
-                    pending_token = self.decision_engine._tokens.get(explicit_tok)
+                    pending_token = self.decision_engine.get_token(explicit_tok)
                 else:
                     latest_tok = self.decision_engine.get_latest_pending_token_for_user(user_id)
                     if latest_tok:

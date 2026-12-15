@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import re
 import threading
 import time
@@ -23,6 +24,9 @@ from backend.models import (
 )
 from backend.ocr import SlipOCRService
 from backend.sheets_client import GoogleSheetsClient
+from backend.stores.slip_store import LOCKED_SLIP_STATUSES
+
+logger = logging.getLogger(__name__)
 
 
 class DeductionEngine:
@@ -50,11 +54,31 @@ class DeductionEngine:
     async def sync_stock(self, force: bool = False) -> SyncResultView:
         """Incremental sync from Google Sheets to DuckDB with manual-change detection."""
         async with self._write_lock:
-            return await asyncio.to_thread(self._sync_stock_sync, force)
+            return await asyncio.to_thread(self.sync_stock_sync, force)
 
-    def _sync_stock_sync(self, force: bool = False) -> SyncResultView:
+    def sync_stock_sync(self, force: bool = False) -> SyncResultView:
         with self._state_rlock:
             return self._sync_stock_sync_locked(force=force)
+
+    def get_slip_summary(self, slip_id: str) -> SlipSummaryView:
+        """Return a public view summary for a persisted slip."""
+        slip = self.db.get_slip(slip_id)
+        if not slip:
+            raise KeyError(f"Slip '{slip_id}' not found.")
+        return self._build_slip_summary(
+            slip,
+            messages=[slip["status_message"]] if slip.get("status_message") else [],
+        )
+
+    def _refresh_sheet_hash(self) -> None:
+        try:
+            local_hash = self.db.compute_local_sheet_hash()
+            if local_hash is None:
+                local_hash = self.sheets.fetch_stock_snapshot()["sheet_hash"]
+            self.db.set_meta("sheet_content_hash", local_hash)
+            self._last_check_monotonic = time.monotonic()
+        except Exception as exc:
+            logger.warning("Could not refresh sheet content hash after sync: %s", exc)
 
     def _sync_stock_sync_locked(self, force: bool = False) -> SyncResultView:
         if not self.sheets.is_configured:
@@ -162,7 +186,7 @@ class DeductionEngine:
 
         image_sha256 = hashlib.sha256(image_bytes).hexdigest()
         existing = await asyncio.to_thread(self.db.find_slip_by_hash, image_sha256)
-        if existing and existing["status"] in ("COMPLETED", "PROCESSING", "PARTIAL_SYNC", "SYNC_FAILED"):
+        if existing and existing["status"] in LOCKED_SLIP_STATUSES:
             raise ValueError(
                 f"Duplicate slip blocked: this slip was already processed as {existing['slip_id']} "
                 f"(status: {existing['status']})."
@@ -203,18 +227,36 @@ class DeductionEngine:
         entries_dicts = [e.model_dump() for e in ocr_payload.entries]
 
         async with self._write_lock:
-            await asyncio.to_thread(
-                self.db.create_or_replace_unconfirmed_slip,
+            return await asyncio.to_thread(
+                self._ingest_slip_persist_sync,
                 slip_id,
                 image_sha256,
                 ocr_payload.slip_reference,
                 filename,
                 entries_dicts,
+                ocr_payload.warnings,
+            )
+
+    def _ingest_slip_persist_sync(
+        self,
+        slip_id: str,
+        image_sha256: str,
+        slip_reference: Optional[str],
+        filename: Optional[str],
+        entries_dicts: List[Dict[str, Any]],
+        warnings: Optional[List[str]],
+    ) -> SlipSummaryView:
+        with self._state_rlock:
+            self.db.create_or_replace_unconfirmed_slip(
+                slip_id,
+                image_sha256,
+                slip_reference,
+                filename,
+                entries_dicts,
                 "Slip read successfully.",
             )
-            summary = await asyncio.to_thread(self._validate_slip_sync, slip_id, ocr_payload.warnings)
-            await asyncio.to_thread(
-                self.db.add_episodic_memory,
+            summary = self._validate_slip_sync(slip_id, warnings)
+            self.db.add_episodic_memory(
                 "slip_uploaded",
                 f"Slip {slip_id}: {summary.total_entries} entries, {summary.total_labels} labels (ready={summary.ready_to_confirm})",
                 {"slip_id": slip_id, "flagged": summary.needs_verification_count + summary.unmatched_count + summary.insufficient_count},
@@ -232,19 +274,26 @@ class DeductionEngine:
         edits: Optional[List[EntryCorrection]] = None,
     ) -> SlipSummaryView:
         async with self._write_lock:
+            return await asyncio.to_thread(self._validate_slip_with_edits_sync, slip_id, edits)
+
+    def _validate_slip_with_edits_sync(
+        self,
+        slip_id: str,
+        edits: Optional[List[EntryCorrection]] = None,
+    ) -> SlipSummaryView:
+        with self._state_rlock:
             if edits:
                 edit_dicts = [e.model_dump() for e in edits]
-                await asyncio.to_thread(self.db.apply_entry_edits, slip_id, edit_dicts)
-                await asyncio.to_thread(
-                    self.db.add_episodic_memory,
+                self.db.apply_entry_edits(slip_id, edit_dicts)
+                self.db.add_episodic_memory(
                     "slip_edited",
                     f"Operator edited {len(edit_dicts)} entry/entries on slip {slip_id}",
                     {"slip_id": slip_id, "edits": edit_dicts},
                     "OK",
                 )
             if self.sheets.is_configured:
-                await asyncio.to_thread(self._sync_stock_sync, False)
-            return await asyncio.to_thread(self._validate_slip_sync, slip_id, None)
+                self.sync_stock_sync(force=False)
+            return self._validate_slip_sync(slip_id, None)
 
     def _validate_slip_sync(
         self,
@@ -255,7 +304,7 @@ class DeductionEngine:
         if not slip:
             raise KeyError(f"Slip '{slip_id}' not found.")
 
-        if slip["status"] in ("COMPLETED", "PARTIAL_SYNC", "SYNC_FAILED", "PROCESSING"):
+        if slip["status"] in LOCKED_SLIP_STATUSES:
             return self._build_slip_summary(slip, extra_warnings=extra_warnings)
 
         # Sequential stock simulation in exact slip order (1..N)
@@ -511,40 +560,88 @@ class DeductionEngine:
         slip_id: str,
         edits: Optional[List[EntryCorrection]] = None,
     ) -> ConfirmResponseView:
-        slip = self.db.get_slip(slip_id)
-        if not slip:
-            raise KeyError(f"Slip '{slip_id}' not found.")
+        with self._state_rlock:
+            slip = self.db.get_slip(slip_id)
+            if not slip:
+                raise KeyError(f"Slip '{slip_id}' not found.")
 
-        if slip["status"] == "COMPLETED":
-            raise ValueError(f"Slip '{slip_id}' has already been deducted. Duplicate execution blocked.")
-        if slip["status"] in ("PARTIAL_SYNC", "SYNC_FAILED"):
-            raise ValueError(
-                f"Slip '{slip_id}' was already deducted locally (status: {slip['status']}). "
-                "Use Reconcile & Retry Sync instead of deducting again."
-            )
+            if slip["status"] == "COMPLETED":
+                raise ValueError(f"Slip '{slip_id}' has already been deducted. Duplicate execution blocked.")
+            if slip["status"] in ("PARTIAL_SYNC", "SYNC_FAILED"):
+                raise ValueError(
+                    f"Slip '{slip_id}' was already deducted locally (status: {slip['status']}). "
+                    "Use Reconcile & Retry Sync instead of deducting again."
+                )
 
-        if not self.sheets.is_configured:
-            raise RuntimeError("Google Sheets is not connected. Configure credentials before confirming deductions.")
+            if not self.sheets.is_configured:
+                raise RuntimeError("Google Sheets is not connected. Configure credentials before confirming deductions.")
 
-        if edits:
-            self.db.apply_entry_edits(slip_id, [e.model_dump() for e in edits])
+            if edits:
+                self.db.apply_entry_edits(slip_id, [e.model_dump() for e in edits])
 
-        # Force fresh live Google Sheets check immediately before committing to prevent stale deductions
-        sync_res = self._sync_stock_sync(force=True)
-        if not sync_res.synced:
-            raise RuntimeError(sync_res.message)
+            # Force fresh live Google Sheets check immediately before committing to prevent stale deductions
+            sync_res = self.sync_stock_sync(force=True)
+            if not sync_res.synced:
+                raise RuntimeError(sync_res.message)
 
-        preview = self._validate_slip_sync(slip_id)
-        if not preview.ready_to_confirm:
-            raise ValueError(
-                "Deduction blocked: please resolve all unmatched batches, unclear quantities, or stock errors first."
-            )
+            preview = self._validate_slip_sync(slip_id)
+            if not preview.ready_to_confirm:
+                raise ValueError(
+                    "Deduction blocked: please resolve all unmatched batches, unclear quantities, or stock errors first."
+                )
 
-        # Reload entries in exact slip order and commit atomically inside DuckDB
-        fresh_slip = self.db.get_slip(slip_id)
-        staged_ledger = self.db.commit_local_deductions(slip_id, fresh_slip["entries"])
+            # Reload entries in exact slip order and commit atomically inside DuckDB
+            fresh_slip = self.db.get_slip(slip_id)
+            staged_ledger = self.db.commit_local_deductions(slip_id, fresh_slip["entries"])
 
-        return self._push_ledger_to_sheets(slip_id, staged_ledger)
+            return self._push_ledger_to_sheets(slip_id, staged_ledger)
+
+    @staticmethod
+    def _apply_batch_chunk_outcomes(
+        chunk_results: List[Dict[str, Any]],
+        items_by_cell: Dict[str, List[Dict[str, Any]]],
+        outcomes: List[Dict[str, Any]],
+        synced_msgs: List[str],
+        failed_msgs: List[str],
+        *,
+        sync_verb: str,
+        fail_prefix: str,
+        default_error: str,
+    ) -> Tuple[int, int]:
+        synced_count = 0
+        failed_count = 0
+        for chunk in chunk_results:
+            ok = chunk["ok"]
+            err = chunk["error"]
+            for cell in chunk["cells"]:
+                for item in items_by_cell[cell]:
+                    if ok:
+                        synced_count += 1
+                        outcomes.append(
+                            {
+                                "tx_id": item["tx_id"],
+                                "seq_order": item["seq_order"],
+                                "sync_status": "SYNCED",
+                                "error": None,
+                            }
+                        )
+                        synced_msgs.append(
+                            f"{sync_verb} {item['quantity_deducted']} labels deducted from {item['batch_id']}."
+                        )
+                    else:
+                        failed_count += 1
+                        outcomes.append(
+                            {
+                                "tx_id": item["tx_id"],
+                                "seq_order": item["seq_order"],
+                                "sync_status": "FAILED",
+                                "error": err or default_error,
+                            }
+                        )
+                        failed_msgs.append(
+                            f"{fail_prefix} {item['batch_id']} ({item['product_name']}): {err}"
+                        )
+        return synced_count, failed_count
 
     def _push_ledger_to_sheets(
         self,
@@ -566,36 +663,16 @@ class DeductionEngine:
         outcomes: List[Dict[str, Any]] = []
         synced_msgs: List[str] = []
         failed_msgs: List[str] = []
-
-        for chunk in chunk_results:
-            ok = chunk["ok"]
-            err = chunk["error"]
-            for cell in chunk["cells"]:
-                for item in cell_to_items[cell]:
-                    if ok:
-                        outcomes.append(
-                            {
-                                "tx_id": item["tx_id"],
-                                "seq_order": item["seq_order"],
-                                "sync_status": "SYNCED",
-                                "error": None,
-                            }
-                        )
-                        synced_msgs.append(
-                            f"{item['quantity_deducted']} labels deducted from {item['batch_id']}."
-                        )
-                    else:
-                        outcomes.append(
-                            {
-                                "tx_id": item["tx_id"],
-                                "seq_order": item["seq_order"],
-                                "sync_status": "FAILED",
-                                "error": err or "Google Sheets API update failed.",
-                            }
-                        )
-                        failed_msgs.append(
-                            f"Failed syncing {item['batch_id']} ({item['product_name']}): {err}"
-                        )
+        self._apply_batch_chunk_outcomes(
+            chunk_results,
+            cell_to_items,
+            outcomes,
+            synced_msgs,
+            failed_msgs,
+            sync_verb="Synced",
+            fail_prefix="Failed syncing",
+            default_error="Google Sheets API update failed.",
+        )
 
         # Optional append to secondary history log tab if configured
         log_err: Optional[str] = None
@@ -638,14 +715,7 @@ class DeductionEngine:
         )
         # Keep sheet_content_hash aligned locally when exact-equivalent, else refresh snapshot
         if status_res["slip_status"] == "COMPLETED":
-            try:
-                local_hash = self.db.compute_local_sheet_hash()
-                if local_hash is None:
-                    local_hash = self.sheets.fetch_stock_snapshot()["sheet_hash"]
-                self.db.set_meta("sheet_content_hash", local_hash)
-                self._last_check_monotonic = time.monotonic()
-            except Exception:
-                pass
+            self._refresh_sheet_hash()
 
         updated_slip = self.db.get_slip(slip_id)
         slip_view = self._build_slip_summary(updated_slip, messages=messages)
@@ -752,36 +822,19 @@ class DeductionEngine:
 
             if cells_to_push:
                 chunk_results = self.sheets.batch_update_cells(cells_to_push)
-                for chunk in chunk_results:
-                    ok = chunk["ok"]
-                    err = chunk["error"]
-                    for cell in chunk["cells"]:
-                        for it in push_items_by_cell[cell]:
-                            if ok:
-                                outcomes.append(
-                                    {
-                                        "tx_id": it["tx_id"],
-                                        "seq_order": it["seq_order"],
-                                        "sync_status": "SYNCED",
-                                        "error": None,
-                                    }
-                                )
-                                total_resolved += 1
-                                messages.append(
-                                    f"Synced {it['quantity_deducted']} labels deducted from {it['batch_id']}."
-                                )
-                            else:
-                                outcomes.append(
-                                    {
-                                        "tx_id": it["tx_id"],
-                                        "seq_order": it["seq_order"],
-                                        "sync_status": "FAILED",
-                                        "error": err or "Retry update failed.",
-                                    }
-                                )
-                                slip_remaining += 1
-                                total_remaining += 1
-                                messages.append(f"Retry failed for {it['batch_id']}: {err}")
+                ok_cnt, fail_cnt = self._apply_batch_chunk_outcomes(
+                    chunk_results,
+                    push_items_by_cell,
+                    outcomes,
+                    messages,
+                    messages,
+                    sync_verb="Synced",
+                    fail_prefix="Retry failed for",
+                    default_error="Retry update failed.",
+                )
+                total_resolved += ok_cnt
+                slip_remaining += fail_cnt
+                total_remaining += fail_cnt
 
             summary_msg = (
                 "Google Sheets synced successfully."
@@ -790,15 +843,8 @@ class DeductionEngine:
             )
             self.db.update_sync_outcomes(s_id, outcomes, summary_msg)
 
-        if slip_id is None and total_remaining == 0:
-            try:
-                local_hash = self.db.compute_local_sheet_hash()
-                if local_hash is None:
-                    local_hash = self.sheets.fetch_stock_snapshot()["sheet_hash"]
-                self.db.set_meta("sheet_content_hash", local_hash)
-                self._last_check_monotonic = time.monotonic()
-            except Exception:
-                pass
+        if total_remaining == 0:
+            self._refresh_sheet_hash()
 
         return {
             "success": total_remaining == 0,
